@@ -1,0 +1,18 @@
+engine/internal/drivers/driver.go
+  h_e33e178e7fff6d 101-104
+engine/internal/drivers/postgres/metadata.go
+  h_e33e178e7fff6d 273-276,322-327,506-549
+engine/internal/drivers/sqlite/metadata.go
+  h_e33e178e7fff6d 169-172,225-230,344-373
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f9624caa83b34636e54fbb97f8a7775589ff33ba",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
