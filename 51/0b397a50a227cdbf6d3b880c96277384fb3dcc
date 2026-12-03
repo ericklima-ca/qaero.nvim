@@ -1,0 +1,21 @@
+README.md
+  s_5e5d12650e1a50::t_46c2d1f7e4ef05 1-263
+doc/qaero.txt
+  s_5e5d12650e1a50::t_381aa2a9c0c376 1-293
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "510b397a50a227cdbf6d3b880c96277384fb3dcc",
+  "prompts": {},
+  "sessions": {
+    "s_5e5d12650e1a50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c196a00e-c1f5-47cd-b5b3-967e6994a1c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
