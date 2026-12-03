@@ -1,0 +1,30 @@
+name: Release Engine Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Cross-compile release binaries and checksums
+        env:
+          QAERO_VERSION: ${{ github.ref_name }}
+          QAERO_COMMIT: ${{ github.sha }}
+        run: ./scripts/build.sh --release
+      - name: Upload release assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/qaero-engine-*
+            dist/SHA256SUMS

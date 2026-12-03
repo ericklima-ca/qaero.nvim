@@ -1,0 +1,68 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  go-unit:
+    name: Go Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Vet, test, and verify Windows cross-compile
+        working-directory: engine
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go vet ./...
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/qaero-engine
+
+  integration-and-e2e:
+    name: PostgreSQL Integration & Headless Neovim E2E
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: qaero
+          POSTGRES_PASSWORD: qaero_test_password
+          POSTGRES_DB: qaero_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+      - name: Install Neovim
+        uses: rhysd/action-setup-vim@v1
+        with:
+          neovim: true
+          version: stable
+      - name: Build engine
+        run: ./scripts/build.sh
+      - name: Run Go PostgreSQL integration tests
+        working-directory: engine
+        env:
+          QAERO_TEST_PG_URL: postgres://qaero:qaero_test_password@127.0.0.1:5432/qaero_test?sslmode=disable
+        run: go test -race -tags=integration -v -count=1 ./...
+      - name: Run Lua unit tests
+        run: nvim --headless -u NONE -l tests/lua/run.lua
+      - name: Run headless Neovim SQLite E2E tests
+        run: nvim --headless -u NONE -l tests/e2e/sqlite_run.lua
+      - name: Run headless Neovim PostgreSQL E2E tests
+        env:
+          QAERO_TEST_PG_URL: postgres://qaero:qaero_test_password@127.0.0.1:5432/qaero_test?sslmode=disable
+        run: nvim --headless -u NONE -l tests/e2e/run.lua
