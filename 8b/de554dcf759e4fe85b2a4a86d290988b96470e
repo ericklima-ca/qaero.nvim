@@ -1,0 +1,26 @@
+engine/internal/profiles/profile.go
+  h_e33e178e7fff6d 118-120
+engine/internal/profiles/profile_test.go
+  h_e33e178e7fff6d 167-212
+engine/internal/profiles/urlparse.go
+  h_e33e178e7fff6d 59-113,158-159,170-171,177,199
+engine/internal/security/security.go
+  h_e33e178e7fff6d 42-43,74,87
+engine/internal/security/security_test.go
+  h_e33e178e7fff6d 21-28
+lua/qaero/security/init.lua
+  h_e33e178e7fff6d 10
+tests/lua/run.lua
+  h_e33e178e7fff6d 102-106
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "8bde554dcf759e4fe85b2a4a86d290988b96470e",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
