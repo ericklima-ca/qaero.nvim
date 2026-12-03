@@ -1,6 +1,8 @@
 local rpc = require("qaero.rpc.client")
 local editor = require("qaero.editor")
 local security = require("qaero.security")
+local picker = require("qaero.ui.picker")
+local icons = require("qaero.ui.icons")
 
 local M = {}
 
@@ -38,23 +40,21 @@ function M.search(query, opts)
       return
     end
 
-    vim.ui.select(entries, {
-      prompt = "Qaero Query History:",
+    picker.select(entries, {
+      title = "Qaero Query History",
+      initial_query = query or "",
+      format_category = function(e)
+        return e.profile_name or "?"
+      end,
       format_item = function(e)
-        local fav = e.is_favorite and "★ " or "  "
-        local ts = (e.created_at or ""):sub(1, 16):gsub("T", " ")
-        local status = e.status == "ok" and "✓" or (e.status == "canceled" and "⊘" or "✖")
+        local fav = e.is_favorite and (icons.get("star") .. " ") or ""
+        local status = e.status == "ok" and icons.get("ok") or (e.status == "canceled" and icons.get("canceled") or icons.get("err"))
         local label = (e.title and e.title ~= "") and ("[" .. e.title .. "] ") or ""
-        return string.format(
-          "%s%s %s (%s · %dms) %s%s",
-          fav,
-          status,
-          ts,
-          e.profile_name or "?",
-          e.duration_ms or 0,
-          label,
-          one_line_preview(e.sql, 64)
-        )
+        return string.format("%s%s %s%s", fav, status, label, one_line_preview(e.sql, 60))
+      end,
+      format_meta = function(e)
+        local ts = (e.created_at or ""):sub(1, 16):gsub("T", " ")
+        return string.format("%dms · %s", e.duration_ms or 0, ts)
       end,
     }, function(chosen)
       if not chosen then
@@ -63,7 +63,7 @@ function M.search(query, opts)
       editor.open_scratch({
         profile = chosen.profile_name,
         sql = chosen.sql,
-        title = string.format("history-%d", chosen.id or 0),
+        title = (chosen.title and chosen.title ~= "") and chosen.title or string.format("history-%d", chosen.id or 0),
       })
     end)
   end)

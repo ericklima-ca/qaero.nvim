@@ -1,5 +1,6 @@
 -- Styled, keyboard-first interactive menus, contextual action popups, and executable cheat-sheets.
 local config = require("qaero.config")
+local theme = require("qaero.ui.theme")
 
 local M = {}
 
@@ -274,7 +275,7 @@ function M.open(opts)
     row = math.max(1, math.floor((vim.o.lines - init_h) / 2) - 1),
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
-    border = config.options.ui.float_border or "rounded",
+    border = theme.border_style(),
     zindex = 60,
     title = " " .. (opts.title or "Qaero") .. " ",
     title_pos = "center",
@@ -285,6 +286,7 @@ function M.open(opts)
   win = vim.api.nvim_open_win(buf, true, win_opts)
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
+  vim.wo[win].winhighlight = theme.winhighlight(true)
 
   local map = function(lhs, fn, desc)
     vim.keymap.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })
@@ -328,6 +330,18 @@ function M.open(opts)
   end, "Clear filter")
   map("q", close_win, "Close menu")
   map("<Esc>", close_win, "Close menu")
+  map("<LeftMouse>", function()
+    local m = vim.fn.getmousepos()
+    if m and m.winid == win and m.line and row_items[m.line] then
+      pcall(vim.api.nvim_win_set_cursor, win, { m.line, 4 })
+    end
+  end, "Select menu item")
+  map("<2-LeftMouse>", function()
+    local m = vim.fn.getmousepos()
+    if m and m.winid == win and m.line and row_items[m.line] then
+      run_item(row_items[m.line])
+    end
+  end, "Run menu item")
 
   render()
   return buf, win

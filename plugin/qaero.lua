@@ -17,7 +17,19 @@ local function cmd(name, action, opts)
   end, opts)
 end
 
-cmd("Qaero", "toggle", { desc = "Toggle / minimize Qaero Floating SQL Studio" })
+cmd("Qaero", "toggle", { desc = "Toggle / minimize Qaero SQL Studio" })
+cmd("QaeroDashboard", "dashboard", { desc = "Open Qaero Connection Dashboard" })
+cmd("QaeroActions", "actions", { desc = "Open searchable Qaero Contextual Action Palette" })
+cmd("QaeroLayout", "layout", {
+  nargs = "?",
+  complete = function()
+    return { "studio", "editor", "data", "side_by_side", "compare", "floating", "docked" }
+  end,
+  desc = "Switch Qaero Studio layout or presentation (floating/docked)",
+})
+cmd("QaeroPin", "pin", { desc = "Pin current query result snapshot in memory" })
+cmd("QaeroCompare", "compare", { desc = "Compare two pinned result snapshots side by side" })
+cmd("QaeroInspect", "inspect", { desc = "Inspect selected result record in Record Inspector" })
 cmd("QaeroMaximize", "maximize", { desc = "Maximize / restore Qaero Floating Studio" })
 cmd("QaeroZoom", "zoom", {
   nargs = "?",

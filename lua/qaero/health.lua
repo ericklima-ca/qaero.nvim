@@ -118,15 +118,33 @@ function M.check()
     end
   end
 
-  -- 4. Studio UI & optional integrations
+  -- 4. Studio UI, configuration & optional integrations
   health.start("qaero.nvim studio & integrations")
   local ui_cfg = config.options.ui or {}
-  health.info("Icons mode: " .. tostring(ui_cfg.icons or "nerd"))
+  local icons = require("qaero.ui.icons")
+  local picker = require("qaero.ui.picker")
+  health.info(string.format("Layout: %s (presentation: %s, border: %s)", tostring(ui_cfg.layout or "studio"), tostring(ui_cfg.presentation or "floating"), tostring(ui_cfg.border or "rounded")))
+  health.info(string.format("Icons: %s (ASCII fallback active: %s)", tostring(ui_cfg.icons), tostring(icons.is_ascii())))
+  health.info(string.format("Picker preference: %s (resolved backend: %s)", tostring(ui_cfg.picker or "auto"), picker.resolve_backend()))
   health.info("Persisted workspace dir: " .. require("qaero.editor.tabs").workspace_dir())
-  if pcall(require, "cmp") then
-    health.ok("nvim-cmp available (schema-aware `qaero` completion source supported)")
-  else
-    health.info("nvim-cmp not loaded (optional)")
+  for _, w in ipairs(config._warnings or {}) do
+    health.warn("Config validation: " .. w)
+  end
+
+  local opt_integrations = {
+    { name = "nvim-cmp", check = function() return pcall(require, "cmp") end, desc = "schema-aware completion source" },
+    { name = "blink.cmp", check = function() return pcall(require, "blink.cmp") end, desc = "schema-aware completion provider (`qaero.integrations.blink`)" },
+    { name = "which-key.nvim", check = function() return require("qaero.integrations.which_key").is_available() end, desc = "keymap discovery hints" },
+    { name = "snacks.nvim", check = function() return require("qaero.integrations.snacks").is_available() end, desc = "optional picker backend" },
+    { name = "telescope.nvim", check = function() return require("qaero.integrations.telescope").is_available() end, desc = "optional picker backend" },
+    { name = "fzf-lua", check = function() return require("qaero.integrations.fzf").is_available() end, desc = "optional picker backend" },
+  }
+  for _, ig in ipairs(opt_integrations) do
+    if ig.check() then
+      health.ok(string.format("%s available (%s)", ig.name, ig.desc))
+    else
+      health.info(string.format("%s not loaded (optional — %s)", ig.name, ig.desc))
+    end
   end
 
   -- 5. Optional external utilities

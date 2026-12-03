@@ -21,6 +21,26 @@ function M.dispatch(action, args)
 
   if action == "toggle" then
     require("qaero.ui.workspace").toggle()
+  elseif action == "dashboard" then
+    require("qaero.ui.workspace").dashboard()
+  elseif action == "actions" then
+    require("qaero.core.actions").open_palette()
+  elseif action == "layout" then
+    if arg == "floating" or arg == "docked" then
+      require("qaero.ui.workspace").set_presentation(arg)
+    elseif arg ~= "" then
+      if not require("qaero.ui.workspace").set_layout(arg) then
+        vim.notify("Qaero: Unknown layout '" .. arg .. "'. Use: studio, editor, data, side_by_side, compare, floating, docked.", vim.log.levels.WARN)
+      end
+    else
+      require("qaero.core.actions").execute("workspace.switch_layout")
+    end
+  elseif action == "pin" then
+    require("qaero.results").pin_current()
+  elseif action == "compare" then
+    require("qaero.results").open_compare()
+  elseif action == "inspect" then
+    require("qaero.results").toggle_inspector()
   elseif action == "maximize" then
     require("qaero.ui.workspace").toggle_maximize()
   elseif action == "zoom" then
