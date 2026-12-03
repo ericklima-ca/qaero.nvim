@@ -403,6 +403,16 @@ function M.execute_sql(sql, opts)
         end
 
         active_query_id = start_res.query_id
+        require("qaero.core.state").patch_status({
+          execution_state = "Running…",
+          exec_scope = opts.exec_scope or "Current statement",
+          duration_ms = vim.NIL,
+          fetched_rows = vim.NIL,
+          displayed_rows = vim.NIL,
+          affected_rows = vim.NIL,
+          truncated = false,
+          has_more = false,
+        })
         results.begin_query({
           query_id = start_res.query_id,
           connection_id = entry.connection_id,
@@ -412,6 +422,8 @@ function M.execute_sql(sql, opts)
           readonly = entry.summary and entry.summary.readonly == true,
           total_statements = start_res.total_statements or 1,
           source_sql = trimmed,
+          source_object = opts.source_object,
+          exec_scope = opts.exec_scope or "Current statement",
         }, target_output)
         tabs.update_chrome()
 
@@ -453,6 +465,7 @@ function M.execute_current(cmd_args)
       start_line = start_line,
       split_statements = true,
       allow_uncertain = true, -- explicit user selection
+      exec_scope = "Selected SQL",
     })
     return
   end
@@ -497,6 +510,7 @@ function M.execute_current(cmd_args)
       start_line = stmt.start_line or 1,
       split_statements = false,
       allow_uncertain = false,
+      exec_scope = "Current statement",
     })
   end)
 end
@@ -511,6 +525,7 @@ function M.execute_buffer()
     start_line = 1,
     split_statements = true,
     allow_uncertain = false,
+    exec_scope = "Complete buffer",
   })
 end
 
@@ -598,6 +613,7 @@ function M.cancel()
     return
   end
 
+  require("qaero.core.state").patch_status({ execution_state = "Canceling…" })
   vim.notify("Qaero: Canceling query " .. qid .. "...", vim.log.levels.INFO)
   rpc.request("query.cancel", { query_id = qid }, function(err, res)
     if err then

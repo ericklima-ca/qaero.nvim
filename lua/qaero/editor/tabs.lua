@@ -1,12 +1,21 @@
--- Persisted Multi-Tab SQL Editor Manager for the Floating Studio.
+-- Persisted Multi-Tab SQL Editor Manager for Qaero SQL Studio.
 -- Stores global workspace state in ~/.local/share/qaero/workspace/ (0700 dir, 0600 files).
--- Security invariant: NEVER persists credentials, result rows, or SQL text for `history = false` profiles!
+-- Features:
+--   - Active/inactive tabs, modified indicator (`●`), saved-file vs scratch icons
+--   - Unsaved-changes confirmation before closing modified tabs
+--   - Tab reordering (`move_tab`), recent-tab toggle (`switch_recent`), narrow-terminal overflow windowing
+--   - Cursor & scroll position preservation across tab switches & restarts
+--   - Persists logical workspace state (layout, presentation, explorer expansion, recent/favorite connections, column prefs)
+-- Security invariant: NEVER persists credentials, result rows, or SQL text for `history = false` profiles,
+-- and NEVER auto-executes restored SQL!
 
 local config = require("qaero.config")
+local core_state = require("qaero.core.state")
 local connections = require("qaero.connections")
 local icons = require("qaero.ui.icons")
 local layout = require("qaero.ui.layout")
 local gutter = require("qaero.editor.gutter")
+local ui_comp = require("qaero.ui.components")
 
 local M = {}
 
@@ -14,8 +23,9 @@ local LIMITS = { 100, 1000, 10000 }
 
 local state = {
   loaded = false,
-  tabs = {}, -- list of tab tables
+  tabs = {},
   active_idx = 1,
+  prev_active_id = nil,
   seq = 0,
   save_timer = nil,
   leave_au_set = false,
@@ -49,12 +59,23 @@ function M.workspace_dir()
   return home .. "/.local/share/qaero/workspace"
 end
 
+local function persistence_enabled()
+  local ui_cfg = config.options.ui or {}
+  if ui_cfg.persistence and ui_cfg.persistence.workspace == false then
+    return false
+  end
+  if ui_cfg.studio and ui_cfg.studio.persist_tabs == false then
+    return false
+  end
+  return true
+end
+
 ---Check whether persisting SQL text to disk is allowed for a given profile.
----Returns false when the profile explicitly disables history (`history = false`, e.g. production).
+---Returns false when persistence is disabled or the profile sets `history = false` (e.g. production).
 ---@param profile_name string|nil
 ---@return boolean
 function M.allows_sql_persist(profile_name)
-  if (config.options.ui.studio or {}).persist_tabs == false then
+  if not persistence_enabled() then
     return false
   end
   if not profile_name or profile_name == "" then
@@ -85,11 +106,76 @@ function M.new_output_state()
     active_set = 1,
     show_types = config.options.results.show_types == true,
     explain = nil,
-    messages = {}, -- { time, kind, text, code?, detail?, hint?, line?, col? }
-    runs = {}, -- { time, sql, duration_ms, rows, status, profile }
+    messages = {},
+    runs = {},
     source_sql = nil,
     started_at = nil,
   }
+end
+
+---Determine whether a tab currently has unsaved modifications.
+---@param tab table|nil
+---@return boolean
+function M.is_modified(tab)
+  if not tab or not tab.buf or not vim.api.nvim_buf_is_valid(tab.buf) then
+    return false
+  end
+  if tab.external_path then
+    return vim.bo[tab.buf].modified == true
+  end
+  if tab.clean_tick == nil then
+    return false
+  end
+  return vim.api.nvim_buf_get_changedtick(tab.buf) ~= tab.clean_tick
+end
+
+---Mark a scratch tab as clean (e.g., after saving or initial creation).
+---@param tab table|nil
+function M.mark_clean(tab)
+  if tab and tab.buf and vim.api.nvim_buf_is_valid(tab.buf) then
+    tab.clean_tick = vim.api.nvim_buf_get_changedtick(tab.buf)
+  end
+end
+
+---Capture current editor cursor & topline for `tab` (or active tab).
+---@param tab table|nil
+function M.capture_cursor(tab)
+  tab = tab or state.tabs[state.active_idx]
+  if not tab or not tab.buf or not vim.api.nvim_buf_is_valid(tab.buf) then
+    return
+  end
+  local ed_win = layout.get_win("editor")
+  if ed_win and vim.api.nvim_win_is_valid(ed_win) and vim.api.nvim_win_get_buf(ed_win) == tab.buf then
+    local ok, view = pcall(vim.api.nvim_win_call, ed_win, function()
+      return vim.fn.winsaveview()
+    end)
+    if ok and type(view) == "table" then
+      tab.cursor = { view.lnum or 1, view.col or 0 }
+      tab.topline = view.topline or 1
+    end
+  end
+end
+
+---Restore saved cursor & topline for `tab` inside the active editor window.
+---@param tab table|nil
+function M.restore_cursor(tab)
+  tab = tab or state.tabs[state.active_idx]
+  if not tab or not tab.buf or not vim.api.nvim_buf_is_valid(tab.buf) then
+    return
+  end
+  local ed_win = layout.get_win("editor")
+  if not ed_win or not vim.api.nvim_win_is_valid(ed_win) or vim.api.nvim_win_get_buf(ed_win) ~= tab.buf then
+    return
+  end
+  if tab.cursor then
+    local line_count = math.max(1, vim.api.nvim_buf_line_count(tab.buf))
+    local lnum = math.max(1, math.min(line_count, tab.cursor[1] or 1))
+    local col = math.max(0, tab.cursor[2] or 0)
+    local topline = math.max(1, math.min(line_count, tab.topline or 1))
+    pcall(vim.api.nvim_win_call, ed_win, function()
+      vim.fn.winrestview({ lnum = lnum, col = col, topline = topline })
+    end)
+  end
 end
 
 local function write_private_file(path, content)
@@ -102,11 +188,14 @@ local function write_private_file(path, content)
   end
 end
 
----Persist session metadata and allowed scratch tab SQL files atomically (0600 perms).
+---Persist session metadata, logical workspace preferences, and allowed scratch SQL files (0600 perms).
+---Security invariant: never persists credentials, result rows, or `history = false` SQL!
 function M.save_session()
-  if (config.options.ui.studio or {}).persist_tabs == false then
+  if not persistence_enabled() then
     return
   end
+  M.capture_cursor()
+
   local dir = M.workspace_dir()
   local tabs_dir = dir .. "/tabs"
   vim.fn.mkdir(tabs_dir, "p", tonumber("700", 8))
@@ -130,7 +219,6 @@ function M.save_session()
         local lines = vim.api.nvim_buf_get_lines(tab.buf, 0, -1, false)
         write_private_file(sql_file, table.concat(lines, "\n"))
       elseif not can_persist_sql then
-        -- Never keep on-disk SQL for history=false (production) tabs!
         pcall(os.remove, sql_file)
       end
     end
@@ -144,12 +232,16 @@ function M.save_session()
       limit = tab.limit,
       starred = tab.starred == true,
       sql_persisted = (not tab.external_path) and can_persist_sql,
+      cursor = tab.cursor,
+      topline = tab.topline,
+      active_view = tab.output and tab.output.active_view or "data",
     }
   end
 
   local payload = {
-    version = 1,
+    version = 2,
     active_tab = active_id,
+    workspace = core_state.export_persisted(),
     tabs = serialized,
   }
   local ok, encoded = pcall(vim.json.encode, payload)
@@ -159,7 +251,7 @@ function M.save_session()
 end
 
 local function schedule_save()
-  if (config.options.ui.studio or {}).persist_tabs == false then
+  if not persistence_enabled() then
     return
   end
   if not state.save_timer then
@@ -196,10 +288,19 @@ local function bind_tab_keymaps(buf, tab)
   map("<M-h>", function() M.prev_tab() end, "Qaero: Previous query tab")
   map("<leader>d]", function() M.next_tab() end, "Qaero: Next query tab")
   map("<leader>d[", function() M.prev_tab() end, "Qaero: Previous query tab")
+  map("<leader>d<Tab>", function() M.switch_recent() end, "Qaero: Switch to recent query tab")
+  map("<leader>d>", function() M.move_tab(1) end, "Qaero: Move query tab right")
+  map("<leader>d<", function() M.move_tab(-1) end, "Qaero: Move query tab left")
   map("<leader>dW", function() M.close_tab(tab.id) end, "Qaero: Close query tab")
   map("<leader>dR", function() M.rename_tab(tab.id) end, "Qaero: Rename query tab")
   map("<leader>dS", function() M.toggle_star(tab.id) end, "Qaero: Star/save query tab")
   map("<leader>dL", function() M.cycle_limit(tab.id) end, "Qaero: Cycle display row limit")
+  map("<leader>d:", function()
+    local ok_act, actions = pcall(require, "qaero.core.actions")
+    if ok_act then
+      actions.open_palette({ pane = "editor", buf = buf })
+    end
+  end, "Qaero: Open contextual actions palette")
 end
 
 local function create_tab_buffer(tab, initial_lines)
@@ -214,7 +315,7 @@ local function create_tab_buffer(tab, initial_lines)
     vim.bo[buf].swapfile = false
     vim.bo[buf].filetype = "sql"
     pcall(vim.api.nvim_buf_set_name, buf, string.format("qaero://tab/%s/%s.sql", tab.id, tab.title:gsub("[^%w_-]", "_")))
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, initial_lines or { "" })
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, ui_comp.sanitize_lines(initial_lines or { "" }))
   end
 
   vim.b[buf].qaero_scratch = tab.external_path == nil
@@ -223,28 +324,52 @@ local function create_tab_buffer(tab, initial_lines)
     connections.bind_buffer(buf, tab.profile, tab.schema)
   end
 
+  tab.clean_tick = vim.api.nvim_buf_get_changedtick(buf)
+
   bind_tab_keymaps(buf, tab)
   gutter.attach(buf)
 
   local aug = vim.api.nvim_create_augroup("QaeroTabBuf_" .. tab.id, { clear = true })
-  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave", "BufLeave" }, {
+  vim.api.nvim_create_autocmd({ "TextChanged", "InsertLeave" }, {
     group = aug,
     buffer = buf,
     callback = function()
       schedule_save()
+      M.update_chrome()
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufLeave", {
+    group = aug,
+    buffer = buf,
+    callback = function()
+      M.capture_cursor(tab)
+      schedule_save()
+    end,
+  })
+  vim.api.nvim_create_autocmd("BufWritePost", {
+    group = aug,
+    buffer = buf,
+    callback = function()
+      M.mark_clean(tab)
+      M.update_chrome()
     end,
   })
 
   return buf
 end
 
----Build rich highlighted border title chunks for the Studio Editor pane.
+---Build rich highlighted border title chunks (with narrow-terminal overflow handling & modified badges)
+---and responsive footer for the Studio Editor pane.
 ---@return table, string
 function M.build_editor_chrome()
-  local chunks = { { " ", "Normal" } }
   local spin_frames = icons.spinner_frames()
   local frame_idx = (math.floor(vim.uv.hrtime() / 1e8) % #spin_frames) + 1
+  local ed_win = layout.get_win("editor")
+  local max_w = (ed_win and vim.api.nvim_win_is_valid(ed_win)) and math.max(24, vim.api.nvim_win_get_width(ed_win) - 2) or 90
+  local sep_ch = icons.get("sep")
 
+  -- Precompute each tab's rendered chunks and width so we can window gracefully on narrow terminals.
+  local tab_entries = {}
   for i, tab in ipairs(state.tabs) do
     local is_active = (i == state.active_idx)
     local hl = is_active and "QaeroTabActive" or "QaeroTabInactive"
@@ -253,59 +378,106 @@ function M.build_editor_chrome()
       prefix = spin_frames[frame_idx] .. " "
     elseif tab.starred then
       prefix = icons.get("star") .. " "
+    elseif tab.external_path then
+      prefix = icons.get("file") .. " "
     elseif is_active then
       prefix = icons.get("query") .. " "
     end
 
+    local is_mod = M.is_modified(tab)
     local lock = (not M.allows_sql_persist(tab.profile)) and (" " .. icons.get("lock")) or ""
-    local label = string.format(" %s%s%s ", prefix, tab.title, lock)
-    chunks[#chunks + 1] = { label, hl }
-    if i < #state.tabs then
-      chunks[#chunks + 1] = { "│", "QaeroBorder" }
+    local title_txt = ui_comp.truncate_display(tab.title, math.max(10, math.floor(max_w * 0.45)))
+    local base_lbl = string.format(" %s%s%s", prefix, title_txt, lock)
+    local mod_str = is_mod and (" " .. icons.get("modified")) or ""
+    local width = ui_comp.display_width(base_lbl) + ui_comp.display_width(mod_str) + 1
+
+    tab_entries[i] = {
+      is_active = is_active,
+      hl = hl,
+      base_lbl = base_lbl,
+      mod_str = mod_str,
+      width = width,
+    }
+  end
+
+  -- Determine visible window [first_i..last_i] centered around active_idx when tabs overflow max_w
+  local budget = math.max(16, max_w - 8)
+  local first_i, last_i = state.active_idx, state.active_idx
+  local used_w = (tab_entries[state.active_idx] and tab_entries[state.active_idx].width) or 0
+  while true do
+    local expanded = false
+    if last_i < #tab_entries then
+      local next_w = tab_entries[last_i + 1].width + 1
+      if used_w + next_w <= budget then
+        last_i = last_i + 1
+        used_w = used_w + next_w
+        expanded = true
+      end
     end
+    if first_i > 1 then
+      local prev_w = tab_entries[first_i - 1].width + 1
+      if used_w + prev_w <= budget then
+        first_i = first_i - 1
+        used_w = used_w + prev_w
+        expanded = true
+      end
+    end
+    if not expanded then
+      break
+    end
+  end
+
+  local chunks = { { " ", "Normal" } }
+  if first_i > 1 then
+    chunks[#chunks + 1] = { "« ", "QaeroHint" }
+  end
+  for i = first_i, last_i do
+    local e = tab_entries[i]
+    chunks[#chunks + 1] = { e.base_lbl, e.hl }
+    if e.mod_str ~= "" then
+      chunks[#chunks + 1] = { e.mod_str, "QaeroTabModified" }
+    end
+    chunks[#chunks + 1] = { " ", e.hl }
+    if i < last_i then
+      chunks[#chunks + 1] = { sep_ch, "QaeroBorder" }
+    end
+  end
+  if last_i < #tab_entries then
+    chunks[#chunks + 1] = { " »", "QaeroHint" }
   end
   chunks[#chunks + 1] = { " " .. icons.get("plus") .. " ", "QaeroHint" }
 
   local active = M.current()
   local ctx = active and connections.format_context(active.buf) or "[No DB]"
   local lim = active and active.limit or (config.options.results.max_rows or 10000)
-  local ed_win = layout.get_win("editor")
-  local max_w = (ed_win and vim.api.nvim_win_is_valid(ed_win)) and math.max(24, vim.api.nvim_win_get_width(ed_win) - 2) or 90
 
-  local parts = { icons.get("connection") .. " " .. ctx }
-  local extras = {
+  local footer = ui_comp.format_key_hints({
+    icons.get("connection") .. " " .. ctx,
     string.format("limit:%d", lim),
-    "<leader>dc DB",
     "<leader>dq Run",
+    "<leader>dp Explain",
     "<M-h/l> Tabs",
-    "<M-d> Hide",
-  }
-  local cur_len = vim.fn.strdisplaywidth(parts[1]) + 2
-  for _, ex in ipairs(extras) do
-    local add_len = 3 + vim.fn.strdisplaywidth(ex)
-    if cur_len + add_len <= max_w then
-      parts[#parts + 1] = ex
-      cur_len = cur_len + add_len
-    end
-  end
-  local footer = " " .. table.concat(parts, " · ") .. " "
+    "<leader>d: Actions",
+  }, max_w)
   return chunks, footer
 end
 
----Refresh the Studio Editor border title/footer chrome.
+---Refresh the Studio Editor border title/footer chrome and Workspace Header.
 function M.update_chrome()
   if not layout.is_open() then
     return
   end
   local title_chunks, footer = M.build_editor_chrome()
   layout.set_chrome("editor", title_chunks, footer)
+  layout.update_header()
 end
 
 connections.on_change(function()
   M.update_chrome()
 end)
 
----Restore persisted tabs from ~/.local/share/qaero/workspace/session.json (once per session).
+---Restore persisted tabs and safe logical workspace state from session.json (once per session).
+---Never auto-executes restored SQL and never restores SQL for `history = false` profiles.
 function M.ensure_loaded()
   if state.loaded then
     return
@@ -315,53 +487,65 @@ function M.ensure_loaded()
 
   local dir = M.workspace_dir()
   local sess_path = dir .. "/session.json"
-  if (config.options.ui.studio or {}).persist_tabs ~= false and vim.fn.filereadable(sess_path) == 1 then
+  if persistence_enabled() and vim.fn.filereadable(sess_path) == 1 then
     local ok, lines = pcall(vim.fn.readfile, sess_path)
     if ok and lines and #lines > 0 then
       local dok, data = pcall(vim.json.decode, table.concat(lines, "\n"))
-      if dok and type(data) == "table" and type(data.tabs) == "table" and #data.tabs > 0 then
-        local active_idx = 1
-        for i, item in ipairs(data.tabs) do
-          local id = item.id or string.format("tab-%d", i)
-          local num = tonumber(id:match("(%d+)$")) or i
-          if num > state.seq then
-            state.seq = num
-          end
-
-          local tab = {
-            id = id,
-            title = item.title or ("Query " .. i),
-            external_path = item.external_path,
-            profile = item.profile,
-            schema = item.schema,
-            limit = item.limit or 1000,
-            starred = item.starred == true,
-            output = M.new_output_state(),
-          }
-
-          local init_lines = { "" }
-          if not tab.external_path and item.sql_persisted ~= false and M.allows_sql_persist(tab.profile) then
-            local sql_path = dir .. "/tabs/" .. id .. ".sql"
-            if vim.fn.filereadable(sql_path) == 1 then
-              local rok, rlines = pcall(vim.fn.readfile, sql_path)
-              if rok and rlines and #rlines > 0 then
-                init_lines = rlines
-              end
-            end
-          elseif not tab.external_path then
-            init_lines = {
-              string.format("-- Session-only tab (%s has history=false; SQL not persisted to disk)", tab.profile or "profile"),
-              "",
-            }
-          end
-
-          tab.buf = create_tab_buffer(tab, init_lines)
-          state.tabs[#state.tabs + 1] = tab
-          if data.active_tab and data.active_tab == id then
-            active_idx = #state.tabs
-          end
+      if dok and type(data) == "table" then
+        if type(data.workspace) == "table" then
+          core_state.import_persisted(data.workspace)
         end
-        state.active_idx = active_idx
+        if type(data.tabs) == "table" and #data.tabs > 0 then
+          local active_idx = 1
+          for i, item in ipairs(data.tabs) do
+            local id = item.id or string.format("tab-%d", i)
+            local num = tonumber(id:match("(%d+)$")) or i
+            if num > state.seq then
+              state.seq = num
+            end
+
+            local out_state = M.new_output_state()
+            if item.active_view == "data" or item.active_view == "explain" or item.active_view == "messages" or item.active_view == "runs" then
+              out_state.active_view = item.active_view
+            end
+
+            local tab = {
+              id = id,
+              title = item.title or ("Query " .. i),
+              external_path = item.external_path,
+              profile = item.profile,
+              schema = item.schema,
+              limit = item.limit or 1000,
+              starred = item.starred == true,
+              cursor = type(item.cursor) == "table" and item.cursor or nil,
+              topline = type(item.topline) == "number" and item.topline or nil,
+              output = out_state,
+            }
+
+            local init_lines = { "" }
+            if not tab.external_path and item.sql_persisted ~= false and M.allows_sql_persist(tab.profile) then
+              local sql_path = dir .. "/tabs/" .. id .. ".sql"
+              if vim.fn.filereadable(sql_path) == 1 then
+                local rok, rlines = pcall(vim.fn.readfile, sql_path)
+                if rok and rlines and #rlines > 0 then
+                  init_lines = rlines
+                end
+              end
+            elseif not tab.external_path then
+              init_lines = {
+                string.format("-- Session-only tab (%s has history=false; SQL not persisted to disk)", tab.profile or "profile"),
+                "",
+              }
+            end
+
+            tab.buf = create_tab_buffer(tab, init_lines)
+            state.tabs[#state.tabs + 1] = tab
+            if data.active_tab and data.active_tab == id then
+              active_idx = #state.tabs
+            end
+          end
+          state.active_idx = active_idx
+        end
       end
     end
   end
@@ -431,14 +615,14 @@ function M.find_by_query_id(query_id)
 end
 
 ---Create a new query tab and make it active.
----@param opts table|nil { title?: string, sql?: string, profile?: string, schema?: string, external_path?: string, limit?: integer, silent?: boolean }
+---@param opts table|nil
 ---@return table
 function M.new_tab(opts)
   opts = opts or {}
   state.loaded = true
   ensure_leave_save()
+  M.capture_cursor()
 
-  -- If opening an external file already open in a tab, reuse that tab cleanly!
   if opts.external_path then
     local abs = vim.fn.fnamemodify(opts.external_path, ":p")
     for i, t in ipairs(state.tabs) do
@@ -450,9 +634,13 @@ function M.new_tab(opts)
     opts.external_path = abs
   end
 
+  local prev_tab = state.tabs[state.active_idx]
+  if prev_tab then
+    state.prev_active_id = prev_tab.id
+  end
+
   state.seq = state.seq + 1
   local id = string.format("tab-%d", state.seq)
-  local prev_tab = state.tabs[state.active_idx]
   local profile = opts.profile or (prev_tab and prev_tab.profile) or connections.get_default_profile() or connections.list_configured()[1]
   local title = opts.title
   if not title or title == "" then
@@ -467,15 +655,15 @@ function M.new_tab(opts)
   if opts.sql and opts.sql ~= "" then
     init_lines = vim.split(opts.sql, "\n", { plain = true })
   else
-    local hdr = "-- Qaero SQL Tab (press <leader>dc to connect, <leader>dq to execute)"
+    local hdr = "-- Qaero SQL Tab (<leader>dc Connect · <leader>dq Run · <leader>d: Actions)"
     if profile then
       local entry = connections.get_active(profile)
       local cfg = connections.get_profile_config(profile) or {}
       local db = (entry and entry.summary and entry.summary.database) or cfg.database
       if db and db ~= "" then
-        hdr = string.format("-- Profile: %s | Database: %s  (query e.g. `public.table_name`)", profile, db)
+        hdr = string.format("-- Profile: %s | Database: %s", profile, db)
       else
-        hdr = string.format("-- Profile: %s  (query e.g. `public.table_name`)", profile)
+        hdr = string.format("-- Profile: %s", profile)
       end
     end
     init_lines = { hdr, "" }
@@ -508,7 +696,7 @@ function M.new_tab(opts)
   return tab
 end
 
----Switch active studio tab by 1-based index and swap Editor + Results panes cleanly.
+---Switch active studio tab by 1-based index, preserving & restoring cursor/scroll state.
 ---@param idx integer
 function M.select_index(idx)
   M.ensure_loaded()
@@ -516,6 +704,11 @@ function M.select_index(idx)
     return
   end
   local clamped = ((idx - 1) % #state.tabs) + 1
+  local prev = state.tabs[state.active_idx]
+  if prev and clamped ~= state.active_idx then
+    M.capture_cursor(prev)
+    state.prev_active_id = prev.id
+  end
   state.active_idx = clamped
   local tab = state.tabs[clamped]
   if not tab then
@@ -527,6 +720,7 @@ function M.select_index(idx)
 
   if layout.is_open() then
     layout.set_buf("editor", tab.buf)
+    M.restore_cursor(tab)
     M.update_chrome()
     require("qaero.results").bind_output(tab.output)
     gutter.update(tab.buf)
@@ -544,22 +738,37 @@ function M.prev_tab()
   M.select_index(state.active_idx - 1)
 end
 
----Close a query tab (and delete its persisted scratch SQL file).
----@param id string|nil
-function M.close_tab(id)
+---Switch directly to the most recently active tab.
+function M.switch_recent()
   M.ensure_loaded()
-  local tab, idx
-  if id then
-    tab, idx = M.find_by_id(id)
-  else
-    idx = state.active_idx
-    tab = state.tabs[idx]
-  end
-  if not tab or not idx then
+  if not state.prev_active_id then
     return
   end
+  local _, idx = M.find_by_id(state.prev_active_id)
+  if idx then
+    M.select_index(idx)
+  end
+end
 
-  -- Close any active query stream held by this tab
+---Reorder the active query tab left (`-1`) or right (`+1`).
+---@param delta integer
+function M.move_tab(delta)
+  M.ensure_loaded()
+  local n = #state.tabs
+  if n <= 1 then
+    return
+  end
+  local cur = state.active_idx
+  local target = ((cur - 1 + delta) % n) + 1
+  local tab = table.remove(state.tabs, cur)
+  table.insert(state.tabs, target, tab)
+  state.active_idx = target
+  M.update_chrome()
+  schedule_save()
+  notify_change()
+end
+
+local function perform_close_tab(tab, idx)
   if tab.output and tab.output.query_id then
     local rpc = require("qaero.rpc.client")
     if rpc.is_running() then
@@ -567,7 +776,6 @@ function M.close_tab(id)
     end
   end
 
-  -- Remove persisted scratch file for closed tab
   if not tab.external_path then
     pcall(os.remove, M.workspace_dir() .. "/tabs/" .. tab.id .. ".sql")
   end
@@ -584,6 +792,45 @@ function M.close_tab(id)
     M.select_index(state.active_idx)
   end
   M.save_session()
+end
+
+---Close a query tab (prompts before discarding unsaved changes unless `opts.force == true`).
+---@param id string|nil
+---@param opts table|nil { force?: boolean }
+function M.close_tab(id, opts)
+  opts = opts or {}
+  M.ensure_loaded()
+  local tab, idx
+  if id then
+    tab, idx = M.find_by_id(id)
+  else
+    idx = state.active_idx
+    tab = state.tabs[idx]
+  end
+  if not tab or not idx then
+    return
+  end
+
+  if not opts.force and M.is_modified(tab) then
+    ui_comp.confirm({
+      title = "Unsaved Changes",
+      message = string.format("Tab %q has unsaved modifications. Close anyway?", tab.title),
+      detail = tab.external_path and ("File: " .. tab.external_path) or "Closing a scratch tab permanently removes its SQL buffer.",
+      confirm_label = "Discard & Close",
+      cancel_label = "Keep Open",
+      danger = true,
+    }, function(ok)
+      if ok then
+        local cur_tab, cur_idx = M.find_by_id(tab.id)
+        if cur_tab and cur_idx then
+          perform_close_tab(cur_tab, cur_idx)
+        end
+      end
+    end)
+    return
+  end
+
+  perform_close_tab(tab, idx)
 end
 
 ---Rename a query tab interactively (or directly when `new_title` is provided).
@@ -657,10 +904,10 @@ function M.toggle_star(id)
     end
     tab.title = vim.trim(title)
     tab.starred = true
+    M.mark_clean(tab)
     M.update_chrome()
     M.save_session()
 
-    -- Record as a starred favorite entry in local history DB so it immediately appears in Sidebar `Saved`.
     rpc.request("history.save_favorite", {
       profile_name = tab.profile or "",
       title = tab.title,
@@ -670,7 +917,7 @@ function M.toggle_star(id)
       if err then
         vim.notify("Qaero: Could not save favorite: " .. tostring(err.message or ""), vim.log.levels.WARN)
       else
-        vim.notify(string.format("Qaero: Saved %q to ★ Saved queries.", tab.title), vim.log.levels.INFO)
+        vim.notify(string.format("Qaero: Saved %q to Saved queries.", tab.title), vim.log.levels.INFO)
         notify_change()
       end
     end)
@@ -700,6 +947,7 @@ function M._reset_for_test()
   end
   state.tabs = {}
   state.active_idx = 1
+  state.prev_active_id = nil
   state.seq = 0
   state.loaded = false
 end

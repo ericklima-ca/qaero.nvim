@@ -367,6 +367,9 @@ function M.connect(profile_name, opts, cb)
     }
     active[profile_name] = entry
     default_profile = profile_name
+    pcall(function()
+      require("qaero.core.state").touch_recent_connection(profile_name)
+    end)
 
     -- Only bind the explicitly requested buffer; never silently switch other buffers!
     if opts.bind_buf and vim.api.nvim_buf_is_valid(opts.bind_buf) then
@@ -432,6 +435,69 @@ function M.disconnect(profile_name, cb)
   end)
 end
 
+---Classify a redacted database connection error into an actionable category.
+---@param raw_msg string|nil
+---@return { category: string, hint: string, message: string }
+function M.classify_error(raw_msg)
+  local clean = security.redact(tostring(raw_msg or "connection failed"))
+  local lower = clean:lower()
+
+  if lower:find("no such host") or lower:find("lookup ") or lower:find("nodename nor servname") or lower:find("temporary failure in name resolution") then
+    return {
+      category = "DNS failure",
+      hint = "Verify the hostname, VPN/network connectivity, and DNS resolution.",
+      message = clean,
+    }
+  end
+  if lower:find("timeout") or lower:find("deadline exceeded") or lower:find("timed out") then
+    return {
+      category = "Connection timeout",
+      hint = "Check host/port reachability, firewall rules, or increase engine.request_timeout_ms.",
+      message = clean,
+    }
+  end
+  if lower:find("28p01") or lower:find("28000") or lower:find("password authentication failed") or lower:find("authentication failed") or lower:find("sasl") or lower:find("no pg_hba.conf entry") then
+    return {
+      category = "Authentication failure",
+      hint = "Verify username, password/keychain/env secret, and pg_hba.conf / server auth rules.",
+      message = clean,
+    }
+  end
+  if lower:find("tls") or lower:find("ssl") or lower:find("x509") or lower:find("certificate") or lower:find("handshake") then
+    return {
+      category = "TLS failure",
+      hint = "Adjust tls.mode (e.g. require / verify-ca / verify-full) or verify CA certificates.",
+      message = clean,
+    }
+  end
+  if lower:find("3d000") or (lower:find("database") and lower:find("does not exist")) or lower:find("unable to open database file") or lower:find("no such file or directory") then
+    return {
+      category = "Invalid database",
+      hint = "Check the database name or SQLite file path exists and is readable.",
+      message = clean,
+    }
+  end
+  if lower:find("42501") or lower:find("permission denied") or lower:find("access denied") or lower:find("readonly database") or lower:find("read%-only") then
+    return {
+      category = "Permission error",
+      hint = "Verify database user privileges or file permissions for this target.",
+      message = clean,
+    }
+  end
+  if lower:find("invalid") or lower:find("unsupported") or lower:find("missing ") or lower:find("parse ") then
+    return {
+      category = "Unsupported configuration",
+      hint = "Review connection driver, port, URL syntax, and credential configuration.",
+      message = clean,
+    }
+  end
+  return {
+    category = "Connection error",
+    hint = "Verify server status and profile settings (:QaeroEditConnection).",
+    message = clean,
+  }
+end
+
 ---Test connectivity for a profile without keeping the session open.
 ---@param profile_name string
 ---@param cb fun(err: table|nil, res: table|nil)|nil
@@ -463,8 +529,9 @@ function M.test(profile_name, cb)
       return
     end
     if err then
+      local info = M.classify_error(err.message)
       vim.notify(
-        string.format("Qaero: Test failed for %s: %s", profile_name, security.redact(err.message or "")),
+        string.format("Qaero: Test failed for %s [%s]: %s\nHint: %s", profile_name, info.category, info.message, info.hint),
         vim.log.levels.ERROR
       )
     else

@@ -342,8 +342,9 @@ function M.open(opts)
     render()
     connections.test(name, function(err, res)
       if err then
-        test_results[name] = { text = "✖ failed", hl = "QaeroError" }
-        status_banner = string.format("✖ %s: %s", name, security.redact(err.message or "failed"))
+        local info = connections.classify_error(err.message)
+        test_results[name] = { text = "✖ " .. info.category, hl = "QaeroError" }
+        status_banner = string.format("✖ %s [%s]: %s\n  Hint: %s", name, info.category, info.message, info.hint)
         status_hl = "QaeroError"
       else
         test_results[name] = {
