@@ -1,0 +1,20 @@
+lua/qaero/config.lua
+  h_e33e178e7fff6d 12-21,36,38-40,45-55,137,139-206,208-224,268-279,281,284-286
+lua/qaero/ui/components.lua
+  h_e33e178e7fff6d 1-509
+lua/qaero/ui/icons.lua
+  h_e33e178e7fff6d 1-4,19,21,26-47,55-56,76,81-85,105,115,117,122-133,135-145,147,149-150,169,174-177,196-198,200-204,210,214-218,225,232-238
+lua/qaero/ui/theme.lua
+  h_e33e178e7fff6d 1-344
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "eee4bd114fe14e203bc237bbfc6ecf023e4a94bf",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
