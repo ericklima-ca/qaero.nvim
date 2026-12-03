@@ -1,0 +1,24 @@
+lua/qaero/connections/init.lua
+  h_e33e178e7fff6d 222-224
+lua/qaero/connections/manager.lua
+  h_e33e178e7fff6d 150,250-252
+lua/qaero/connections/modal.lua
+  h_e33e178e7fff6d 55-71,410-413,415,426,433,439-440,501
+lua/qaero/explorer/init.lua
+  h_e33e178e7fff6d 51-57
+lua/qaero/results/init.lua
+  h_e33e178e7fff6d 485-494
+tests/lua/run.lua
+  h_e33e178e7fff6d 547,550-567
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "6477c499d614e6d7afb5ad9aa07d35e58844c4aa",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
