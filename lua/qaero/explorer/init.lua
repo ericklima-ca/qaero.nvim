@@ -1,7 +1,11 @@
--- 3-Mode Sidebar: [1] Catalog (nvim-tree style + inline filter + counts) | [2] History | [3] Saved.
--- Renders inside the Floating Studio when open, or as a left split when toggled standalone.
+-- Redesigned 3-Mode Database Explorer:
+--   [1] Catalog (hierarchical lazy tree with PK/FK badges, aligned types, counts, stale-response guards)
+--   [2] History (date-grouped query history)
+--   [3] Saved   (starred queries)
+-- Renders inside the SQL Studio (floating or docked) or standalone left split.
 
 local config = require("qaero.config")
+local core_state = require("qaero.core.state")
 local rpc = require("qaero.rpc.client")
 local connections = require("qaero.connections")
 local store = require("qaero.connections.store")
@@ -9,6 +13,8 @@ local editor = require("qaero.editor")
 local security = require("qaero.security")
 local icons = require("qaero.ui.icons")
 local layout = require("qaero.ui.layout")
+local ui_comp = require("qaero.ui.components")
+local picker = require("qaero.ui.picker")
 
 local M = {}
 
@@ -22,7 +28,9 @@ local state = {
   expanded = {}, -- node_id -> boolean
   children = {}, -- node_id -> list of child node structs
   loading = {}, -- node_id -> boolean
-  line_nodes = {}, -- 1-based line -> node struct (catalog) or entry struct (history/saved)
+  req_seq = {}, -- node_id -> monotonic sequence counter (stale-response guard)
+  history_seq = 0,
+  line_nodes = {}, -- 1-based line -> node struct
   line_parent = {}, -- 1-based line -> 1-based parent line
   first_child_line = {}, -- node_id -> 1-based line of first child
   history_entries = {},
@@ -40,63 +48,32 @@ local function active_win()
   return nil
 end
 
-local function show_info_float(title, lines, ft)
-  local buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[buf].buftype = "nofile"
-  vim.bo[buf].bufhidden = "wipe"
-  vim.bo[buf].swapfile = false
-  if ft and ft ~= "" then
-    vim.bo[buf].filetype = ft
-  end
-  local safe_lines = {}
-  for _, l in ipairs(lines) do
-    for _, seg in ipairs(vim.split(tostring(l or ""):gsub("\r\n", "\n"), "\n", { plain = true })) do
-      safe_lines[#safe_lines + 1] = seg
-    end
-  end
-  lines = safe_lines
-  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
-  vim.bo[buf].modifiable = false
-
-  local max_w = math.floor(vim.o.columns * 0.76)
-  local max_h = math.floor(vim.o.lines * 0.72)
-  local width = math.min(max_w, math.max(50, #title + 6))
-  for _, l in ipairs(lines) do
-    width = math.min(max_w, math.max(width, vim.fn.strdisplaywidth(l) + 4))
-  end
-  local height = math.min(max_h, math.max(6, #lines))
-
-  local win = vim.api.nvim_open_win(buf, true, {
-    relative = "editor",
-    width = width,
-    height = height,
-    row = math.floor((vim.o.lines - height) / 2),
-    col = math.floor((vim.o.columns - width) / 2),
-    style = "minimal",
-    border = config.options.ui.float_border or "rounded",
-    zindex = 60,
-    title = " " .. title .. " ",
-    title_pos = "center",
-    footer = " q / <Esc> Close ",
-    footer_pos = "center",
-  })
-  vim.wo[win].wrap = true
-  local close = function()
-    if vim.api.nvim_win_is_valid(win) then
-      vim.api.nvim_win_close(win, true)
-    end
-  end
-  vim.keymap.set("n", "q", close, { buffer = buf, silent = true, nowait = true })
-  vim.keymap.set("n", "<Esc>", close, { buffer = buf, silent = true, nowait = true })
-end
-
 local function conn_node_id(profile_name)
   return "conn:" .. profile_name
 end
 
+local function sync_expanded_to_logical()
+  local persisted = {}
+  for id, is_exp in pairs(state.expanded) do
+    if is_exp then
+      persisted[id] = true
+    end
+  end
+  core_state.get().explorer_expanded = persisted
+end
+
+local function show_info_float(title, lines, ft)
+  ui_comp.open_info_float({
+    title = title,
+    lines = lines,
+    filetype = ft,
+  })
+end
+
 local function build_sidebar_chrome()
   local w = active_win()
-  local win_w = (w and vim.api.nvim_win_is_valid(w)) and vim.api.nvim_win_get_width(w) or 30
+  local win_w = (w and vim.api.nvim_win_is_valid(w)) and vim.api.nvim_win_get_width(w) or 32
+  local sep_ch = icons.get("sep")
 
   local tabs
   if win_w >= 42 then
@@ -124,13 +101,25 @@ local function build_sidebar_chrome()
     local hl = (state.mode == t.id) and "QaeroTabActive" or "QaeroTabInactive"
     chunks[#chunks + 1] = { t.label, hl }
     if i < #tabs then
-      chunks[#chunks + 1] = { "│", "QaeroBorder" }
+      chunks[#chunks + 1] = { sep_ch, "QaeroBorder" }
     end
   end
   chunks[#chunks + 1] = { " ", "Normal" }
-  local footer = state.mode == "catalog"
-      and " a:Add d:Del /:Filter ?:Help "
-    or " <CR>:Open /:Filter f:Star d:Del "
+
+  local hints = state.mode == "catalog"
+      and {
+        { key = "?", label = "Help" },
+        { key = "A", label = "Actions" },
+        { key = "/", label = "Filter" },
+        { key = "a", label = "Add" },
+      }
+    or {
+      { key = "<CR>", label = "Open" },
+      { key = "/", label = "Filter" },
+      { key = "f", label = "Star" },
+      { key = "?", label = "Help" },
+    }
+  local footer = ui_comp.format_key_hints(hints, win_w - 2)
   return chunks, footer
 end
 
@@ -154,20 +143,46 @@ local function node_matches_filter(node, q)
 end
 
 local function node_icon(kind, extra)
-  if kind == "column" and extra and extra.primary_key then
-    return icons.get("pk")
+  if kind == "column" and extra then
+    if extra.primary_key then
+      return icons.get("pk")
+    elseif extra.foreign_key then
+      return icons.get("fk")
+    end
   end
   return icons.get(kind) or ""
+end
+
+local function format_compact_count(n)
+  if type(n) ~= "number" or n < 0 then
+    return nil
+  end
+  if n >= 1000000 then
+    return string.format("~%.1fM", n / 1000000)
+  elseif n >= 1000 then
+    return string.format("~%.1fk", n / 1000)
+  end
+  return "~" .. tostring(n)
 end
 
 local function build_catalog_lines()
   local lines = {}
   local hls = {}
+  local virt_texts = {}
   local line_nodes = {}
   local line_parent = {}
   local first_child_line = {}
 
+  local exp_cfg = (config.options.ui and config.options.ui.explorer) or {}
+  local show_types = exp_cfg.show_column_types ~= false
+  local show_keys = exp_cfg.show_keys ~= false
+  local show_row_counts = exp_cfg.show_row_counts == true
+  local down_ch = icons.get("chevron_down")
+  local right_ch = icons.get("chevron_right")
+  local spin_ch = icons.spinner_frames()[1]
+
   local function push(text, node, hl, parent_lnum)
+    text = ui_comp.sanitize_line(text)
     local lnum = #lines
     lines[#lines + 1] = text
     line_nodes[#lines] = node
@@ -181,31 +196,42 @@ local function build_catalog_lines()
   end
 
   if state.filter ~= "" then
-    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroTruncated")
+    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroStatusWarning")
   else
-    push(string.format(" %s / Filter catalog...", icons.get("search")), { id = "action:filter", kind = "filter" }, "Comment")
+    push(string.format(" %s / Filter catalog...  (f fuzzy search)", icons.get("search")), { id = "action:filter", kind = "filter" }, "QaeroHint")
   end
   push("", nil, nil)
 
   local ps = store.project_status()
   if ps and ps.found and not ps.trusted then
     push(
-      string.format(" ⚠ Trust .qaero.json (%d) [<CR>]", #(ps.profile_names or {})),
+      string.format(" %s Trust .qaero.json (%d) [<CR>]", icons.get("warn"), #(ps.profile_names or {})),
       { id = "action:trust_project", kind = "trust_project", has_children = false },
-      "QaeroUncertain"
+      "QaeroConnectionUncertain"
     )
     push("", nil, nil)
   end
 
   local profiles = connections.list_configured()
   if #profiles == 0 then
-    push(" (no connections yet)", nil, "Comment")
-    push(
-      " Press 'a' to add a database",
-      { id = "action:add", kind = "add_connection", has_children = false },
-      "QaeroConnected"
-    )
-    return lines, hls, line_nodes, line_parent, first_child_line
+    local empty_l, empty_h = ui_comp.render_empty_state({
+      title = "No connections yet.",
+      message = "Connect a PostgreSQL or SQLite database.",
+      actions = { { key = "a", label = "New connection", hl = "QaeroConnectionActive" } },
+      indent = " ",
+    })
+    for idx, el in ipairs(empty_l) do
+      local target_node = (idx == #empty_l) and { id = "action:add", kind = "add_connection", has_children = false } or nil
+      local lnum = #lines
+      lines[#lines + 1] = el
+      line_nodes[#lines] = target_node
+      for _, h in ipairs(empty_h) do
+        if h.line == idx - 1 then
+          hls[#hls + 1] = { line = lnum, col_start = h.col_start, col_end = h.col_end, hl = h.hl }
+        end
+      end
+    end
+    return lines, hls, virt_texts, line_nodes, line_parent, first_child_line
   end
 
   local q = state.filter:lower()
@@ -219,18 +245,22 @@ local function build_catalog_lines()
     local arrow = " "
     if node.has_children then
       if state.loading[node.id] then
-        arrow = "…"
+        arrow = spin_ch
       elseif exp then
-        arrow = "▾"
+        arrow = down_ch
       else
-        arrow = "▸"
+        arrow = right_ch
       end
     end
 
     local glyph = node_icon(node.kind, node.extra)
     local glyph_str = glyph ~= "" and (glyph .. " ") or ""
     local suffix = ""
-    local hl = nil
+    local hl = "QaeroTreeNode"
+    local right_meta = nil
+    local right_meta_hl = "QaeroTreeMeta"
+    local badge_hl = nil
+    local badge_text = nil
 
     if node.kind == "connection" then
       local entry = connections.get_active(node.profile)
@@ -244,26 +274,38 @@ local function build_catalog_lines()
       if db_name and db_name ~= "" and not exp then
         suffix = suffix .. " (" .. db_name .. ")"
       end
+      local badges = {}
       if env ~= "" then
         local short_env = env == "development" and "dev" or (env == "production" and "PROD" or env)
-        suffix = suffix .. " [" .. short_env .. "]"
+        badges[#badges + 1] = "[" .. short_env .. "]"
       end
       if ro then
-        suffix = suffix .. " [RO]"
+        badges[#badges + 1] = "[RO]"
+      end
+      if #badges > 0 then
+        right_meta = table.concat(badges, " ")
+        if env:lower() == "production" then
+          right_meta_hl = "QaeroConnectionProduction"
+        elseif ro then
+          right_meta_hl = "QaeroConnectionReadOnly"
+        end
       end
       if entry and entry.state == "connected" then
-        hl = "QaeroConnected"
+        hl = "QaeroConnectionActive"
+        glyph_str = icons.get("connected") .. " "
       elseif entry and entry.state == "uncertain" then
         suffix = suffix .. " [!]"
-        hl = "QaeroUncertain"
+        hl = "QaeroConnectionUncertain"
+        glyph_str = icons.get("uncertain") .. " "
       else
-        hl = "QaeroDisconnected"
+        hl = "QaeroConnectionDisconnected"
+        glyph_str = icons.get("disconnected") .. " "
       end
     elseif node.kind == "database" then
       suffix = " (db)"
-      hl = "QaeroAccent"
+      hl = "QaeroBreadcrumb"
     elseif node.kind == "schema" then
-      hl = "QaeroTreeFolder"
+      hl = "QaeroTreeSchema"
     elseif node.kind == "folder" then
       local kids = state.children[node.id]
       if kids then
@@ -272,30 +314,60 @@ local function build_catalog_lines()
       hl = "QaeroTreeFolder"
     elseif node.kind == "table" then
       hl = "QaeroTreeTable"
+      if show_row_counts and node.extra and node.extra.row_estimate ~= nil then
+        local cnt = format_compact_count(node.extra.row_estimate)
+        if cnt then
+          right_meta = cnt
+          right_meta_hl = "QaeroTreeCount"
+        end
+      end
     elseif node.kind == "view" or node.kind == "materialized_view" then
       hl = "QaeroTreeView"
     elseif node.kind == "column" then
       local extra = node.extra or {}
-      local pk = extra.primary_key and " [PK]" or ""
-      local dtype = extra.data_type and (" : " .. extra.data_type) or ""
-      suffix = pk .. dtype
       hl = "QaeroTreeColumn"
+      if show_keys then
+        if extra.primary_key then
+          badge_text = "PK"
+          badge_hl = "QaeroTreePrimaryKey"
+        elseif extra.foreign_key then
+          badge_text = "FK"
+          badge_hl = "QaeroTreeForeignKey"
+        end
+      end
+      if show_types and extra.data_type and extra.data_type ~= "" then
+        local dt = tostring(extra.data_type)
+        if extra.nullable == true then
+          dt = dt .. "?"
+        end
+        right_meta = ui_comp.truncate_display(dt, 18)
+        right_meta_hl = "QaeroTreeMeta"
+      end
     elseif node.kind == "index" or node.kind == "constraint" then
-      hl = "Comment"
+      hl = "QaeroTreeMeta"
+      if node.extra and node.extra.type then
+        right_meta = tostring(node.extra.type)
+      end
     end
 
-    local my_lnum = push(
-      string.format(" %s%s %s%s%s", indent, arrow, glyph_str, node.label or node.name, suffix),
-      node,
-      hl,
-      parent_lnum
-    )
+    local key_prefix = badge_text and (badge_text .. " ") or ""
+    local line_txt = string.format(" %s%s %s%s%s%s", indent, arrow, glyph_str, key_prefix, node.label or node.name, suffix)
+    local my_lnum = push(line_txt, node, hl, parent_lnum)
+
+    -- Apply distinct PK / FK badge highlight on column rows
+    if badge_text and badge_hl then
+      local b_start = 1 + #indent + #arrow + 1 + #glyph_str
+      hls[#hls + 1] = { line = my_lnum - 1, col_start = b_start, col_end = b_start + #badge_text, hl = badge_hl }
+    end
+    if right_meta and right_meta ~= "" then
+      virt_texts[#virt_texts + 1] = { line = my_lnum - 1, text = right_meta .. " ", hl = right_meta_hl }
+    end
 
     if exp then
       local kids = state.children[node.id]
       if kids then
         if #kids == 0 then
-          push(" " .. string.rep("  ", depth + 1) .. "  (empty)", nil, "Comment", my_lnum)
+          push(" " .. string.rep("  ", depth + 1) .. "  (empty)", nil, "QaeroMuted", my_lnum)
         else
           local first = true
           for _, child in ipairs(kids) do
@@ -321,7 +393,7 @@ local function build_catalog_lines()
     }, 0, nil)
   end
 
-  return lines, hls, line_nodes, line_parent, first_child_line
+  return lines, hls, virt_texts, line_nodes, line_parent, first_child_line
 end
 
 local function date_group_label(iso_str)
@@ -339,9 +411,11 @@ end
 local function build_history_lines(entries, is_saved)
   local lines = {}
   local hls = {}
+  local virt_texts = {}
   local line_nodes = {}
 
   local function push(text, item, hl)
+    text = ui_comp.sanitize_line(text)
     local lnum = #lines
     lines[#lines + 1] = text
     line_nodes[#lines] = item
@@ -352,26 +426,42 @@ local function build_history_lines(entries, is_saved)
 
   local filter_prompt = is_saved and "/ Filter saved queries..." or "/ Search query history..."
   if state.filter ~= "" then
-    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroTruncated")
+    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroStatusWarning")
   else
-    push(string.format(" %s %s", icons.get("search"), filter_prompt), { kind = "filter" }, "Comment")
+    push(string.format(" %s %s", icons.get("search"), filter_prompt), { kind = "filter" }, "QaeroHint")
   end
   push("", nil, nil)
 
   if state.history_loading then
-    push(" ⏳ Loading...", nil, "Comment")
-    return lines, hls, line_nodes, {}, {}
+    local l_lines, l_hls = ui_comp.render_loading_state({ label = "Loading queries...", indent = " " })
+    for idx, ll in ipairs(l_lines) do
+      local lnum = #lines
+      lines[#lines + 1] = ll
+      for _, h in ipairs(l_hls) do
+        if h.line == idx - 1 then
+          hls[#hls + 1] = { line = lnum, col_start = h.col_start, col_end = h.col_end, hl = h.hl }
+        end
+      end
+    end
+    return lines, hls, virt_texts, line_nodes, {}, {}
   end
 
   if not entries or #entries == 0 then
-    if is_saved then
-      push(" (no saved queries yet)", nil, "Comment")
-      push(" Star a tab with <leader>dS", nil, "QaeroHint")
-      push(" or press `f` in History.", nil, "QaeroHint")
-    else
-      push(" (no query history yet)", nil, "Comment")
+    local empty_l, empty_h = ui_comp.render_empty_state({
+      title = is_saved and "No saved queries yet." or "No query history yet.",
+      message = is_saved and "Star a tab with <leader>dS or press `f` in History." or "Executed queries appear here automatically.",
+      indent = " ",
+    })
+    for idx, el in ipairs(empty_l) do
+      local lnum = #lines
+      lines[#lines + 1] = el
+      for _, h in ipairs(empty_h) do
+        if h.line == idx - 1 then
+          hls[#hls + 1] = { line = lnum, col_start = h.col_start, col_end = h.col_end, hl = h.hl }
+        end
+      end
     end
-    return lines, hls, line_nodes, {}, {}
+    return lines, hls, virt_texts, line_nodes, {}, {}
   end
 
   local last_group = nil
@@ -390,7 +480,7 @@ local function build_history_lines(entries, is_saved)
     local sym = e.is_favorite and icons.get("star")
       or (e.status == "ok" and icons.get("ok") or (e.status == "canceled" and icons.get("canceled") or icons.get("err")))
     local hl = e.is_favorite and "QaeroAccent"
-      or (e.status == "ok" and "QaeroConnected" or (e.status == "canceled" and "QaeroWarn" or "QaeroError"))
+      or (e.status == "ok" and "QaeroStatusSuccess" or (e.status == "canceled" and "QaeroStatusWarning" or "QaeroStatusError"))
 
     local preview = (e.sql or ""):gsub("%s+", " "):gsub("^%s+", "")
     local label
@@ -398,25 +488,30 @@ local function build_history_lines(entries, is_saved)
       label = string.format(" %s %s (%s)", sym, e.title, e.profile_name or "?")
     else
       local tm = (e.created_at or ""):sub(12, 16)
-      label = string.format(" %s %s %s", sym, tm, preview:sub(1, 36))
+      label = string.format(" %s %s %s", sym, tm, ui_comp.truncate_display(preview, 36))
     end
     push(label, { kind = is_saved and "saved_entry" or "history_entry", entry = e }, hl)
   end
 
-  return lines, hls, line_nodes, {}, {}
+  return lines, hls, virt_texts, line_nodes, {}, {}
 end
 
----Refresh SQLite history / saved queries list asynchronously.
+---Refresh SQLite history / saved queries list asynchronously (guarded against stale responses).
 ---@param cb fun()|nil
 function M.refresh_history(cb)
+  state.history_seq = state.history_seq + 1
+  local my_seq = state.history_seq
+  local fav_only = state.mode == "saved"
   state.history_loading = true
   M.render()
-  local fav_only = state.mode == "saved"
   rpc.request("history.search", {
     query = state.filter or "",
     favorites_only = fav_only,
     limit = 100,
   }, function(err, res)
+    if my_seq ~= state.history_seq then
+      return -- stale response discarded
+    end
     state.history_loading = false
     if not err and res then
       if fav_only then
@@ -455,6 +550,17 @@ function M.get_mode()
   return state.mode
 end
 
+---Return the tree/history node currently under the Explorer cursor.
+---@return table|nil
+function M.node_at_cursor()
+  local w = active_win()
+  if not w or not vim.api.nvim_win_is_valid(w) then
+    return nil
+  end
+  local line = vim.api.nvim_win_get_cursor(w)[1]
+  return state.line_nodes[line]
+end
+
 ---Re-render the sidebar buffer if open.
 function M.render()
   if not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
@@ -463,13 +569,13 @@ function M.render()
   local win = active_win()
   local cursor = win and vim.api.nvim_win_get_cursor(win) or nil
 
-  local lines, hls, line_nodes, line_parent, first_child_line
+  local lines, hls, virt_texts, line_nodes, line_parent, first_child_line
   if state.mode == "history" then
-    lines, hls, line_nodes, line_parent, first_child_line = build_history_lines(state.history_entries, false)
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.history_entries, false)
   elseif state.mode == "saved" then
-    lines, hls, line_nodes, line_parent, first_child_line = build_history_lines(state.saved_entries, true)
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.saved_entries, true)
   else
-    lines, hls, line_nodes, line_parent, first_child_line = build_catalog_lines()
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_catalog_lines()
   end
 
   state.line_nodes = line_nodes
@@ -483,6 +589,12 @@ function M.render()
   vim.api.nvim_buf_clear_namespace(state.buf, ns, 0, -1)
   for _, h in ipairs(hls) do
     pcall(vim.api.nvim_buf_add_highlight, state.buf, ns, h.hl, h.line, h.col_start, h.col_end)
+  end
+  for _, vt in ipairs(virt_texts or {}) do
+    pcall(vim.api.nvim_buf_set_extmark, state.buf, ns, vt.line, 0, {
+      virt_text = { { vt.text, vt.hl or "QaeroTreeMeta" } },
+      virt_text_pos = "right_align",
+    })
   end
 
   if layout.is_open() then
@@ -507,7 +619,7 @@ local function load_children(node, force_refresh, cb)
   if not entry or entry.state ~= "connected" then
     connections.connect(node.profile, {}, function(err)
       if err then
-        vim.notify("Qaero: " .. security.redact(err.message or "connect failed"), vim.log.levels.ERROR)
+        ui_comp.notify(err.message or "connect failed", vim.log.levels.ERROR)
         return
       end
       load_children(node, force_refresh, cb)
@@ -520,77 +632,87 @@ local function load_children(node, force_refresh, cb)
     local caps = entry.capabilities or {}
     local has_caps = next(caps) ~= nil
     local folders = {
-      { id = "folder:tables:" .. base, kind = "folder", list_kind = "tables", profile = node.profile, schema = node.schema, name = "tables", has_children = true },
+      { id = "folder:tables:" .. base, kind = "folder", list_kind = "tables", profile = node.profile, schema = node.schema, name = "Tables", has_children = true },
     }
     if not has_caps or caps.views ~= false then
-      folders[#folders + 1] = { id = "folder:views:" .. base, kind = "folder", list_kind = "views", profile = node.profile, schema = node.schema, name = "views", has_children = true }
+      folders[#folders + 1] = { id = "folder:views:" .. base, kind = "folder", list_kind = "views", profile = node.profile, schema = node.schema, name = "Views", has_children = true }
     end
     if not has_caps or caps.materialized_views then
-      folders[#folders + 1] = { id = "folder:matviews:" .. base, kind = "folder", list_kind = "materialized_views", profile = node.profile, schema = node.schema, name = "materialized views", has_children = true }
+      folders[#folders + 1] = { id = "folder:matviews:" .. base, kind = "folder", list_kind = "materialized_views", profile = node.profile, schema = node.schema, name = "Materialized Views", has_children = true }
     end
     if caps.triggers then
-      folders[#folders + 1] = { id = "folder:triggers:" .. base, kind = "folder", list_kind = "triggers", profile = node.profile, schema = node.schema, name = "triggers", has_children = true }
+      folders[#folders + 1] = { id = "folder:triggers:" .. base, kind = "folder", list_kind = "triggers", profile = node.profile, schema = node.schema, name = "Triggers", has_children = true }
     end
     if not has_caps or caps.functions then
-      folders[#folders + 1] = { id = "folder:functions:" .. base, kind = "folder", list_kind = "functions", profile = node.profile, schema = node.schema, name = "functions", has_children = true }
+      folders[#folders + 1] = { id = "folder:functions:" .. base, kind = "folder", list_kind = "functions", profile = node.profile, schema = node.schema, name = "Functions", has_children = true }
     end
     if not has_caps or caps.sequences then
-      folders[#folders + 1] = { id = "folder:sequences:" .. base, kind = "folder", list_kind = "sequences", profile = node.profile, schema = node.schema, name = "sequences", has_children = true }
+      folders[#folders + 1] = { id = "folder:sequences:" .. base, kind = "folder", list_kind = "sequences", profile = node.profile, schema = node.schema, name = "Sequences", has_children = true }
     end
     if not has_caps or caps.types then
-      folders[#folders + 1] = { id = "folder:types:" .. base, kind = "folder", list_kind = "types", profile = node.profile, schema = node.schema, name = "types", has_children = true }
+      folders[#folders + 1] = { id = "folder:types:" .. base, kind = "folder", list_kind = "types", profile = node.profile, schema = node.schema, name = "Types", has_children = true }
     end
     state.children[node.id] = folders
     state.expanded[node.id] = true
+    sync_expanded_to_logical()
     M.render()
-    if cb then
-      cb()
-    end
+    if cb then cb() end
     return
   end
 
   if node.kind == "table" or node.kind == "view" or node.kind == "materialized_view" then
     local base = string.format("%s:%s.%s", node.profile, node.schema, node.name)
     local kids = {
-      { id = "folder:cols:" .. base, kind = "folder", list_kind = "columns", profile = node.profile, schema = node.schema, parent = node.name, name = "columns", has_children = true },
+      { id = "folder:cols:" .. base, kind = "folder", list_kind = "columns", profile = node.profile, schema = node.schema, parent = node.name, name = "Columns", has_children = true },
     }
     if node.kind == "table" or node.kind == "materialized_view" then
-      kids[#kids + 1] = { id = "folder:idxs:" .. base, kind = "folder", list_kind = "indexes", profile = node.profile, schema = node.schema, parent = node.name, name = "indexes", has_children = true }
+      kids[#kids + 1] = { id = "folder:idxs:" .. base, kind = "folder", list_kind = "indexes", profile = node.profile, schema = node.schema, parent = node.name, name = "Indexes", has_children = true }
     end
     if node.kind == "table" then
-      kids[#kids + 1] = { id = "folder:cons:" .. base, kind = "folder", list_kind = "constraints", profile = node.profile, schema = node.schema, parent = node.name, name = "constraints", has_children = true }
+      kids[#kids + 1] = { id = "folder:cons:" .. base, kind = "folder", list_kind = "constraints", profile = node.profile, schema = node.schema, parent = node.name, name = "Constraints", has_children = true }
     end
     state.children[node.id] = kids
     state.expanded[node.id] = true
+    sync_expanded_to_logical()
     M.render()
-    if cb then
-      cb()
-    end
+    if cb then cb() end
     return
   end
 
-  local list_kind = "schemas"
-  if node.kind == "folder" then
-    list_kind = node.list_kind
-  end
+  local list_kind = (node.kind == "folder") and node.list_kind or "schemas"
+
+  -- Stale-response guard: track per-node monotonic sequence and active connection_id
+  state.req_seq[node.id] = (state.req_seq[node.id] or 0) + 1
+  local my_seq = state.req_seq[node.id]
+  local my_conn_id = entry.connection_id
 
   state.loading[node.id] = true
   M.render()
 
   rpc.request("metadata.list", {
-    connection_id = entry.connection_id,
+    connection_id = my_conn_id,
     kind = list_kind,
     schema = node.schema,
     parent = node.parent,
     include_system = config.options.ui.explorer.include_system == true,
     force_refresh = force_refresh == true,
   }, function(err, res)
+    if state.req_seq[node.id] ~= my_seq then
+      return -- newer request supersedes this stale response
+    end
+    local cur_entry = connections.get_active(node.profile)
+    if not cur_entry or cur_entry.connection_id ~= my_conn_id then
+      state.loading[node.id] = nil
+      return -- connection changed/disconnected while request was in flight
+    end
+
     state.loading[node.id] = nil
     if err then
-      vim.notify("Qaero metadata error: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+      ui_comp.notify("Metadata error: " .. (err.message or ""), vim.log.levels.ERROR)
       M.render()
       return
     end
+
     local kids = {}
     for _, obj in ipairs(res.objects or {}) do
       kids[#kids + 1] = {
@@ -627,23 +749,17 @@ local function load_children(node, force_refresh, cb)
       state.children[node.id] = kids
       state.expanded[node.id] = true
     end
+    sync_expanded_to_logical()
     M.render()
-    if cb then
-      cb()
-    end
+    if cb then cb() end
   end)
 end
 
-local function node_at_cursor()
-  local line = vim.api.nvim_win_get_cursor(0)[1]
-  return state.line_nodes[line]
-end
-
----Browse a table/view with a safe bounded preview query.
+---Browse a table/view with a safe bounded preview query and attach table provenance for the Record Inspector.
 function M.browse_object(profile, kind, schema, name)
   local entry = connections.get_active(profile)
   if not entry or entry.state ~= "connected" then
-    vim.notify("Qaero: Connect to " .. profile .. " first.", vim.log.levels.WARN)
+    ui_comp.notify("Connect to " .. profile .. " first.", vim.log.levels.WARN)
     return
   end
   local limit = config.options.results.batch_size or 100
@@ -656,7 +772,7 @@ function M.browse_object(profile, kind, schema, name)
     limit = limit,
   }, function(err, res)
     if err then
-      vim.notify("Qaero: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+      ui_comp.notify(err.message or "failed to generate browse SQL", vim.log.levels.ERROR)
       return
     end
     local target_buf = nil
@@ -669,11 +785,19 @@ function M.browse_object(profile, kind, schema, name)
       profile = profile,
       record_history = false,
       skip_confirm = true,
+      source_object = {
+        profile = profile,
+        connection_id = entry.connection_id,
+        driver = entry.summary and entry.summary.driver or nil,
+        kind = kind,
+        schema = schema,
+        name = name,
+      },
     })
   end)
 end
 
----Inspect object metadata and definition in a floating window.
+---Inspect object metadata, keys/foreign keys, indexes, constraints, and DDL in a floating preview.
 function M.inspect_object(profile, kind, schema, name)
   local entry = connections.get_active(profile)
   if not entry or entry.state ~= "connected" then
@@ -686,7 +810,7 @@ function M.inspect_object(profile, kind, schema, name)
     name = name,
   }, function(err, res)
     if err then
-      vim.notify("Qaero describe error: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+      ui_comp.notify("Describe error: " .. (err.message or ""), vim.log.levels.ERROR)
       return
     end
     local d = res.details or {}
@@ -695,7 +819,7 @@ function M.inspect_object(profile, kind, schema, name)
       string.format("-- Owner: %s", d.owner or "?"),
     }
     if d.row_estimate ~= nil then
-      out[#out + 1] = string.format("-- Estimated rows: %s", tostring(d.row_estimate))
+      out[#out + 1] = string.format("-- Estimated rows: ~%s (catalog estimate)", tostring(d.row_estimate))
     end
     if d.total_size and d.total_size ~= "" then
       out[#out + 1] = string.format("-- Size: total %s (table %s, indexes %s)", d.total_size, d.table_size or "?", d.index_size or "?")
@@ -710,6 +834,13 @@ function M.inspect_object(profile, kind, schema, name)
       for _, c in ipairs(d.columns) do
         local flags = {}
         if c.primary_key then flags[#flags + 1] = "PK" end
+        if c.foreign_key then
+          local ref = c.ref_table or "?"
+          if c.ref_column and c.ref_column ~= "" then
+            ref = ref .. "." .. c.ref_column
+          end
+          flags[#flags + 1] = "FK " .. icons.get("arrow_right") .. " " .. ref
+        end
         if not c.nullable then flags[#flags + 1] = "NOT NULL" end
         if c.default and c.default ~= "" then flags[#flags + 1] = "DEFAULT " .. c.default end
         local flag_str = #flags > 0 and ("  [" .. table.concat(flags, ", ") .. "]") or ""
@@ -744,6 +875,54 @@ function M.inspect_object(profile, kind, schema, name)
   end)
 end
 
+---Inspect foreign key relationships declared on a table (real constraints only — zero guessing).
+function M.show_relations(profile, schema, name)
+  local entry = connections.get_active(profile)
+  if not entry or entry.state ~= "connected" then
+    return
+  end
+  rpc.request("metadata.describe", {
+    connection_id = entry.connection_id,
+    kind = "table",
+    schema = schema,
+    name = name,
+  }, function(err, res)
+    if err then
+      ui_comp.notify(err.message or "failed to read constraints", vim.log.levels.ERROR)
+      return
+    end
+    local fks = {}
+    for _, con in ipairs((res.details and res.details.constraints) or {}) do
+      if con.type == "FOREIGN KEY" and con.ref_table and con.ref_table ~= "" then
+        fks[#fks + 1] = con
+      end
+    end
+    if #fks == 0 then
+      ui_comp.notify(string.format("No foreign key constraints found on %s.%s.", schema or "", name), vim.log.levels.INFO)
+      return
+    end
+    picker.select(fks, {
+      title = string.format("Referenced Tables (%s.%s)", schema or "", name),
+      format_item = function(fk)
+        return string.format(
+          "%s (%s) %s %s.%s (%s)",
+          fk.name,
+          table.concat(fk.columns or {}, ", "),
+          icons.get("arrow_right"),
+          fk.ref_schema or schema or "",
+          fk.ref_table,
+          table.concat(fk.ref_columns or {}, ", ")
+        )
+      end,
+      format_category = function() return "FK" end,
+    }, function(chosen)
+      if chosen then
+        M.browse_object(profile, "table", chosen.ref_schema or schema, chosen.ref_table)
+      end
+    end)
+  end)
+end
+
 local function generate_sql_for_node(node)
   if not node or not node.profile then
     return
@@ -752,11 +931,18 @@ local function generate_sql_for_node(node)
   if not entry or entry.state ~= "connected" then
     return
   end
-  local actions = { "select", "insert", "update", "delete", "create", "drop" }
-  vim.ui.select(actions, {
-    prompt = string.format("Generate SQL for %s.%s:", node.schema or "public", node.name),
-  }, function(action)
-    if not action then
+  local actions = {
+    { id = "select", label = "SELECT template", category = "SQL" },
+    { id = "insert", label = "INSERT template", category = "SQL" },
+    { id = "update", label = "UPDATE template", category = "SQL" },
+    { id = "delete", label = "DELETE template", category = "SQL" },
+    { id = "create", label = "CREATE / DDL definition", category = "SQL" },
+    { id = "drop", label = "DROP draft (review only)", category = "SQL", hl = "QaeroStatusError" },
+  }
+  picker.select(actions, {
+    title = string.format("Generate SQL for %s.%s", node.schema or "public", node.name),
+  }, function(chosen)
+    if not chosen then
       return
     end
     rpc.request("metadata.generate_sql", {
@@ -764,34 +950,174 @@ local function generate_sql_for_node(node)
       kind = node.kind,
       schema = node.schema,
       name = node.name,
-      action = action,
+      action = chosen.id,
       limit = config.options.results.batch_size or 100,
     }, function(err, res)
       if err then
-        vim.notify("Qaero: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+        ui_comp.notify(err.message or "failed to generate SQL", vim.log.levels.ERROR)
         return
       end
       editor.open_scratch({
         profile = node.profile,
         schema = node.schema,
         sql = res.sql,
-        title = string.format("%s-%s", node.name, action),
+        title = string.format("%s-%s", node.name, chosen.id),
       })
     end)
   end)
+end
+
+local function is_relation(node)
+  return node ~= nil and (node.kind == "table" or node.kind == "view" or node.kind == "materialized_view")
+end
+
+local function is_inspectable(node)
+  return is_relation(node) or (node ~= nil and (node.kind == "function" or node.kind == "procedure" or node.kind == "trigger"))
+end
+
+---Public cursor helpers (used by both keymaps and unified Action Registry).
+function M.copy_cursor_name()
+  local node = M.node_at_cursor()
+  if not node then
+    return
+  end
+  if node.entry and node.entry.sql then
+    vim.fn.setreg('"', node.entry.sql)
+    pcall(vim.fn.setreg, "+", node.entry.sql)
+    ui_comp.notify("Copied query SQL", vim.log.levels.INFO)
+    return
+  end
+  local text = node.name or ""
+  if is_relation(node) and node.schema then
+    if node.schema == "main" then
+      text = string.format('"%s"', node.name)
+    else
+      text = string.format('"%s"."%s"', node.schema, node.name)
+    end
+  elseif node.kind == "connection" then
+    text = node.profile or node.name
+  end
+  if text ~= "" then
+    vim.fn.setreg('"', text)
+    pcall(vim.fn.setreg, "+", text)
+    ui_comp.notify("Copied " .. text, vim.log.levels.INFO)
+  end
+end
+
+function M.generate_sql_cursor()
+  local node = M.node_at_cursor()
+  if is_relation(node) then
+    generate_sql_for_node(node)
+  end
+end
+
+function M.refresh_cursor()
+  if state.mode == "history" or state.mode == "saved" then
+    M.refresh_history()
+    return
+  end
+  local node = M.node_at_cursor()
+  if not node or not node.profile then
+    store.sync(function() M.render() end)
+    return
+  end
+  local entry = connections.get_active(node.profile)
+  if entry and entry.state == "connected" then
+    rpc.request("metadata.refresh", { connection_id = entry.connection_id }, function()
+      state.children[node.id] = nil
+      if node.has_children then
+        load_children(node, true)
+      else
+        M.render()
+      end
+    end)
+  else
+    store.sync(function() M.render() end)
+  end
+end
+
+local function preview_history_entry(node)
+  local e = node and node.entry
+  if not e then
+    return
+  end
+  local out = {
+    string.format("-- Profile: %s (%s) · %s · %dms · %s", e.profile_name or "?", e.database_name or "?", e.status or "?", e.duration_ms or 0, e.created_at or ""),
+  }
+  if e.title and e.title ~= "" then
+    out[#out + 1] = "-- Title: " .. e.title
+  end
+  if e.error_summary and e.error_summary ~= "" then
+    out[#out + 1] = "-- Error: " .. e.error_summary
+  end
+  out[#out + 1] = ""
+  for _, l in ipairs(vim.split(e.sql or "", "\n", { plain = true })) do
+    out[#out + 1] = l
+  end
+  show_info_float(e.title ~= "" and e.title or ("History #" .. tostring(e.id or "")), out, "sql")
+end
+
+function M.inspect_cursor()
+  local node = M.node_at_cursor()
+  if (state.mode == "history" or state.mode == "saved") and node and node.entry then
+    preview_history_entry(node)
+    return
+  end
+  if is_inspectable(node) then
+    M.inspect_object(node.profile, node.kind, node.schema, node.name)
+  elseif node and node.kind == "column" then
+    local ex = node.extra or {}
+    local info = {
+      "Column:      " .. tostring(node.name),
+      "Type:        " .. tostring(ex.data_type or "?"),
+      "Nullable:    " .. tostring(ex.nullable ~= false),
+      "Primary Key: " .. tostring(ex.primary_key == true),
+      "Foreign Key: " .. tostring(ex.foreign_key == true),
+    }
+    if ex.foreign_key and ex.ref_table and ex.ref_table ~= "" then
+      info[#info + 1] = string.format("References:  %s.%s (%s)", ex.ref_schema or "", ex.ref_table, ex.ref_column or "?")
+    end
+    if ex.default and ex.default ~= "" then
+      info[#info + 1] = "Default:     " .. tostring(ex.default)
+    end
+    show_info_float("Column: " .. tostring(node.name), info, "")
+  elseif node and node.kind == "connection" then
+    local cfg = connections.get_profile_config(node.profile) or {}
+    local entry = connections.get_active(node.profile)
+    local drv = (entry and entry.summary and entry.summary.driver) or cfg.driver or ((cfg.path and cfg.path ~= "") and "sqlite" or "postgres")
+    local info = {
+      "Profile:     " .. node.profile,
+      "Source:      " .. tostring(cfg._source or "config"),
+      "Driver:      " .. tostring(drv),
+      "Environment: " .. tostring((cfg.environment and cfg.environment ~= "") and cfg.environment or "development"),
+      "Read-Only:   " .. tostring(cfg.readonly == true),
+    }
+    if drv == "sqlite" or drv == "sqlite3" then
+      local fpath = (entry and entry.summary and entry.summary.path) or cfg.path or cfg.database or "(url)"
+      info[#info + 1] = "File Path:   " .. tostring(fpath)
+    else
+      info[#info + 1] = "TLS Mode:    " .. tostring((cfg.tls and cfg.tls.mode) or "default")
+    end
+    info[#info + 1] = "Status:      " .. tostring((entry and entry.state) or "disconnected")
+    if entry and entry.summary then
+      if entry.summary.server_info and entry.summary.server_info ~= "" then
+        info[#info + 1] = "Server:      " .. entry.summary.server_info
+      end
+      if entry.summary.database and entry.summary.database ~= "" then
+        info[#info + 1] = "Database:    " .. entry.summary.database
+      end
+      if entry.summary.user and entry.summary.user ~= "" then
+        info[#info + 1] = "User:        " .. entry.summary.user
+      end
+    end
+    show_info_float("Connection: " .. node.profile, info, "")
+  end
 end
 
 local function setup_explorer_keymaps(buf)
   layout.bind_studio_nav(buf, { is_editor = false })
   local map = function(lhs, rhs, desc)
     vim.keymap.set("n", lhs, rhs, { buffer = buf, silent = true, nowait = true, desc = desc })
-  end
-
-  local function is_relation(node)
-    return node and (node.kind == "table" or node.kind == "view" or node.kind == "materialized_view")
-  end
-  local function is_inspectable(node)
-    return is_relation(node) or (node and (node.kind == "function" or node.kind == "procedure" or node.kind == "trigger"))
   end
 
   local function prompt_filter()
@@ -821,29 +1147,8 @@ local function setup_explorer_keymaps(buf)
     })
   end
 
-  local function preview_history_entry(node)
-    local e = node and node.entry
-    if not e then
-      return
-    end
-    local out = {
-      string.format("-- Profile: %s (%s) · %s · %dms · %s", e.profile_name or "?", e.database_name or "?", e.status or "?", e.duration_ms or 0, e.created_at or ""),
-    }
-    if e.title and e.title ~= "" then
-      out[#out + 1] = "-- Title: " .. e.title
-    end
-    if e.error_summary and e.error_summary ~= "" then
-      out[#out + 1] = "-- Error: " .. e.error_summary
-    end
-    out[#out + 1] = ""
-    for _, l in ipairs(vim.split(e.sql or "", "\n", { plain = true })) do
-      out[#out + 1] = l
-    end
-    show_info_float(e.title ~= "" and e.title or ("History #" .. tostring(e.id or "")), out, "sql")
-  end
-
   local function toggle_or_open(prefer_browse)
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if not node then
       return
     end
@@ -870,6 +1175,7 @@ local function setup_explorer_keymaps(buf)
     if node.has_children then
       if state.expanded[node.id] then
         state.expanded[node.id] = false
+        sync_expanded_to_logical()
         M.render()
       else
         load_children(node, false)
@@ -884,7 +1190,7 @@ local function setup_explorer_keymaps(buf)
       toggle_or_open(false)
       return
     end
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if not node then
       return
     end
@@ -917,6 +1223,7 @@ local function setup_explorer_keymaps(buf)
     local node = state.line_nodes[cur_line]
     if node and node.has_children and state.expanded[node.id] then
       state.expanded[node.id] = false
+      sync_expanded_to_logical()
       M.render()
       return
     end
@@ -945,6 +1252,7 @@ local function setup_explorer_keymaps(buf)
     local pnode = state.line_nodes[parent_line]
     if pnode then
       state.expanded[pnode.id] = false
+      sync_expanded_to_logical()
       M.render()
       local w = active_win()
       if w then
@@ -955,22 +1263,24 @@ local function setup_explorer_keymaps(buf)
 
   local function collapse_all()
     state.expanded = {}
+    sync_expanded_to_logical()
     M.render()
   end
 
   local function delete_node()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if state.mode == "history" or state.mode == "saved" then
       if not node or not node.entry then
         return
       end
       local e = node.entry
-      vim.ui.select({ "Cancel", "Delete entry" }, {
-        prompt = string.format("Delete %s #%d?", state.mode == "saved" and "saved query" or "history entry", e.id),
-      }, function(choice)
-        if choice ~= "Delete entry" then
-          return
-        end
+      ui_comp.confirm({
+        title = "Delete Entry",
+        message = string.format("Delete %s #%d?", state.mode == "saved" and "saved query" or "history entry", e.id),
+        confirm_label = "Delete",
+        danger = true,
+      }, function(ok)
+        if not ok then return end
         rpc.request("history.delete", { id = e.id }, function()
           M.refresh_history()
         end)
@@ -991,12 +1301,14 @@ local function setup_explorer_keymaps(buf)
       if not entry or entry.state ~= "connected" then
         return
       end
-      vim.ui.select({ "Cancel", "Open DROP SQL draft in editor" }, {
-        prompt = string.format("Generate DROP draft for %s %s.%s?", node.kind, node.schema or "public", node.name),
-      }, function(choice)
-        if choice ~= "Open DROP SQL draft in editor" then
-          return
-        end
+      ui_comp.confirm({
+        title = "Generate DROP Draft",
+        message = string.format("Open DROP SQL draft for %s %s.%s in editor?", node.kind, node.schema or "public", node.name),
+        detail = "Only drafts SQL in a new tab; does not execute automatically.",
+        confirm_label = "Open Draft",
+        danger = true,
+      }, function(ok)
+        if not ok then return end
         rpc.request("metadata.generate_sql", {
           connection_id = entry.connection_id,
           kind = node.kind,
@@ -1005,7 +1317,7 @@ local function setup_explorer_keymaps(buf)
           action = "drop",
         }, function(err, res)
           if err then
-            vim.notify("Qaero: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+            ui_comp.notify(err.message or "", vim.log.levels.ERROR)
             return
           end
           editor.open_scratch({
@@ -1024,13 +1336,11 @@ local function setup_explorer_keymaps(buf)
   end
 
   local function edit_current()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if (state.mode == "history" or state.mode == "saved") and node and node.entry then
       local e = node.entry
       vim.ui.input({ prompt = "Saved query title: ", default = e.title or "" }, function(title)
-        if not title or vim.trim(title) == "" then
-          return
-        end
+        if not title or vim.trim(title) == "" then return end
         rpc.request("history.favorite", {
           id = e.id,
           favorite = true,
@@ -1049,120 +1359,22 @@ local function setup_explorer_keymaps(buf)
     end
   end
 
-  local function refresh_current()
-    if state.mode == "history" or state.mode == "saved" then
-      M.refresh_history()
-      return
-    end
-    local node = node_at_cursor()
-    if not node or not node.profile then
-      store.sync(function() M.render() end)
-      return
-    end
-    local entry = connections.get_active(node.profile)
-    if entry and entry.state == "connected" then
-      rpc.request("metadata.refresh", { connection_id = entry.connection_id }, function()
-        state.children[node.id] = nil
-        if node.has_children then
-          load_children(node, true)
-        else
-          M.render()
-        end
-      end)
-    else
-      store.sync(function() M.render() end)
-    end
-  end
-
-  local function copy_node_name()
-    local node = node_at_cursor()
-    if not node then
-      return
-    end
-    if node.entry and node.entry.sql then
-      vim.fn.setreg('"', node.entry.sql)
-      pcall(vim.fn.setreg, "+", node.entry.sql)
-      vim.notify("Qaero: Copied query SQL", vim.log.levels.INFO)
-      return
-    end
-    local text = node.name or ""
-    if is_relation(node) and node.schema then
-      if node.schema == "main" then
-        text = string.format('"%s"', node.name)
-      else
-        text = string.format('"%s"."%s"', node.schema, node.name)
-      end
-    elseif node.kind == "connection" then
-      text = node.profile or node.name
-    end
-    if text ~= "" then
-      vim.fn.setreg('"', text)
-      pcall(vim.fn.setreg, "+", text)
-      vim.notify("Qaero: Copied " .. text, vim.log.levels.INFO)
-    end
-  end
-
   local function copy_select_sql()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if not is_relation(node) then
-      copy_node_name()
+      M.copy_cursor_name()
       return
     end
-    local target
-    if node.schema == "main" then
-      target = string.format('"%s"', node.name)
-    else
-      target = string.format('"%s"."%s"', node.schema or "public", node.name)
-    end
+    local target = (node.schema == "main") and string.format('"%s"', node.name)
+      or string.format('"%s"."%s"', node.schema or "public", node.name)
     local sql = string.format("SELECT * FROM %s LIMIT 100;", target)
     vim.fn.setreg('"', sql)
     pcall(vim.fn.setreg, "+", sql)
-    vim.notify("Qaero: Copied SELECT query for " .. node.name, vim.log.levels.INFO)
-  end
-
-  local function inspect_current()
-    local node = node_at_cursor()
-    if (state.mode == "history" or state.mode == "saved") and node and node.entry then
-      preview_history_entry(node)
-      return
-    end
-    if is_inspectable(node) then
-      M.inspect_object(node.profile, node.kind, node.schema, node.name)
-    elseif node and node.kind == "connection" then
-      local cfg = connections.get_profile_config(node.profile) or {}
-      local entry = connections.get_active(node.profile)
-      local drv = (entry and entry.summary and entry.summary.driver) or cfg.driver or ((cfg.path and cfg.path ~= "") and "sqlite" or "postgres")
-      local info = {
-        "Profile:     " .. node.profile,
-        "Source:      " .. tostring(cfg._source or "config"),
-        "Driver:      " .. tostring(drv),
-        "Environment: " .. tostring((cfg.environment and cfg.environment ~= "") and cfg.environment or "development"),
-        "Read-Only:   " .. tostring(cfg.readonly == true),
-      }
-      if drv == "sqlite" or drv == "sqlite3" then
-        local fpath = (entry and entry.summary and entry.summary.path) or cfg.path or cfg.database or "(url)"
-        info[#info + 1] = "File Path:   " .. tostring(fpath)
-      else
-        info[#info + 1] = "TLS Mode:    " .. tostring((cfg.tls and cfg.tls.mode) or "default")
-      end
-      info[#info + 1] = "Status:      " .. tostring((entry and entry.state) or "disconnected")
-      if entry and entry.summary then
-        if entry.summary.server_info and entry.summary.server_info ~= "" then
-          info[#info + 1] = "Server:      " .. entry.summary.server_info
-        end
-        if entry.summary.database and entry.summary.database ~= "" then
-          info[#info + 1] = "Database:    " .. entry.summary.database
-        end
-        if entry.summary.user and entry.summary.user ~= "" then
-          info[#info + 1] = "User:        " .. entry.summary.user
-        end
-      end
-      show_info_float("Connection: " .. node.profile, info, "")
-    end
+    ui_comp.notify("Copied SELECT query for " .. node.name, vim.log.levels.INFO)
   end
 
   local function toggle_connect(force_disconnect)
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if not node or not node.profile then
       return
     end
@@ -1171,6 +1383,7 @@ local function setup_explorer_keymaps(buf)
       connections.disconnect(node.profile)
       state.expanded[conn_node_id(node.profile)] = false
       state.children[conn_node_id(node.profile)] = nil
+      sync_expanded_to_logical()
       M.render()
     else
       connections.connect(node.profile, {}, function() M.render() end)
@@ -1178,7 +1391,7 @@ local function setup_explorer_keymaps(buf)
   end
 
   local function open_scratch_for_node()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     local prof = (node and node.profile) or connections.get_default_profile()
     editor.open_scratch({ profile = prof, schema = node and node.schema })
   end
@@ -1195,8 +1408,16 @@ local function setup_explorer_keymaps(buf)
   end, "Next sidebar tab")
   map("/", prompt_filter, "Filter current sidebar view")
 
-  -- nvim-tree / neo-tree navigation & CRUD
+  -- Tree navigation & CRUD
   map("<CR>", function() toggle_or_open(false) end, "Open / toggle node")
+  map("<2-LeftMouse>", function()
+    local m = vim.fn.getmousepos()
+    local w = active_win()
+    if m and w and m.winid == w and m.line and m.line >= 1 then
+      pcall(vim.api.nvim_win_set_cursor, w, { m.line, 0 })
+      toggle_or_open(false)
+    end
+  end, "Toggle / open node with mouse")
   map("o", function() toggle_or_open(true) end, "Open / browse table rows")
   map("l", expand_or_step_in, "Expand node or step into first child")
   map("<Right>", expand_or_step_in, "Expand node or step into first child")
@@ -1206,34 +1427,31 @@ local function setup_explorer_keymaps(buf)
   map("W", collapse_all, "Collapse all nodes")
 
   map("a", function() connections.add_interactive() end, "Add new database connection")
+  map("A", function()
+    require("qaero.core.actions").open_palette({ pane = "explorer", node = M.node_at_cursor() })
+  end, "Open Contextual Action Palette")
   map("d", delete_node, "Delete connection/entry or DROP SQL draft")
   map("D", delete_node, "Delete connection/entry")
   map("e", edit_current, "Edit connection / rename saved query")
   map("r", edit_current, "Edit / rename connection or saved query")
-  map("R", refresh_current, "Refresh & invalidate cache")
-  map("gr", refresh_current, "Refresh & invalidate cache")
-
-  map("i", inspect_current, "Inspect object DDL / query preview")
-  map("K", inspect_current, "Inspect object DDL / query preview")
-  map("P", inspect_current, "Peek object metadata & DDL")
+  map("R", M.refresh_cursor, "Refresh & invalidate cache")
+  map("gr", M.refresh_cursor, "Refresh & invalidate cache")
+  map("i", M.inspect_cursor, "Inspect object DDL / query preview")
+  map("K", M.inspect_cursor, "Preview object metadata & DDL")
+  map("P", M.inspect_cursor, "Peek object metadata & DDL")
   map("b", function()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if is_relation(node) then
       M.browse_object(node.profile, node.kind, node.schema, node.name)
     end
   end, "Browse bounded preview rows")
-  map("g", function()
-    local node = node_at_cursor()
-    if is_relation(node) then
-      generate_sql_for_node(node)
-    end
-  end, "Generate SQL template")
-  map("y", copy_node_name, "Copy qualified name / SQL")
+  map("g", M.generate_sql_cursor, "Generate SQL template")
+  map("y", M.copy_cursor_name, "Copy qualified name / SQL")
   map("Y", copy_select_sql, "Copy SELECT SQL")
   map("n", open_scratch_for_node, "New SQL tab / scratchpad")
   map("s", open_scratch_for_node, "New SQL tab / scratchpad")
   map("t", function()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     if node and node.profile then
       connections.test(node.profile)
     end
@@ -1241,8 +1459,8 @@ local function setup_explorer_keymaps(buf)
   map("c", function() toggle_connect(false) end, "Connect / disconnect profile")
   map("x", function() toggle_connect(true) end, "Disconnect profile")
   map("f", function()
-    if (state.mode == "history" or state.mode == "saved") then
-      local node = node_at_cursor()
+    if state.mode == "history" or state.mode == "saved" then
+      local node = M.node_at_cursor()
       if node and node.entry then
         local e = node.entry
         if not e.is_favorite then
@@ -1261,31 +1479,32 @@ local function setup_explorer_keymaps(buf)
       return
     end
     M.find_table("")
-  end, "Find table (Catalog) / Toggle star (History)")
+  end, "Fuzzy catalog search / Toggle star")
 
   local function open_context_menu()
-    local node = node_at_cursor()
+    local node = M.node_at_cursor()
     local menu = require("qaero.ui.menu")
     if state.mode == "history" or state.mode == "saved" then
       menu.open_actions(state.mode == "saved" and "Saved Queries" or "History Actions", {
-        { key = "<CR>", label = "Open Query in New Editor Tab", hl = "QaeroConnected", action = function() open_history_entry(node) end },
+        { key = "<CR>", label = "Open Query in New Editor Tab", hl = "QaeroConnectionActive", action = function() open_history_entry(node) end },
         { key = "i", label = "Preview Full SQL & Metadata", action = function() preview_history_entry(node) end },
         { key = "r", label = "Rename / Star Query", action = edit_current },
-        { key = "y", label = "Copy SQL to Clipboard", action = copy_node_name },
+        { key = "y", label = "Copy SQL to Clipboard", action = M.copy_cursor_name },
         { key = "d", label = "Delete Entry", hl = "QaeroError", action = delete_node },
         { key = "/", label = "Filter List", action = prompt_filter },
-        { key = "R", label = "Refresh List", action = refresh_current },
+        { key = "R", label = "Refresh List", action = M.refresh_cursor },
       })
       return
     end
 
     if not node or not node.profile then
       menu.open_actions("Catalog Tree Actions", {
-        { key = "a", label = "Add New Connection", hl = "QaeroConnected", action = function() connections.add_interactive() end },
+        { key = "a", label = "Add New Connection", hl = "QaeroConnectionActive", action = function() connections.add_interactive() end },
         { key = "M", label = "Open Connections Manager", action = function() require("qaero.connections.manager").open() end },
         { key = "/", label = "Filter Catalog", action = prompt_filter },
-        { key = "R", label = "Refresh Catalog", action = refresh_current },
-        { key = "g", label = "Open Qaero Command Menu", action = function() menu.open_main_menu() end },
+        { key = "f", label = "Fuzzy Catalog Search", action = function() M.find_table("") end },
+        { key = "R", label = "Refresh Catalog", action = M.refresh_cursor },
+        { key = "A", label = "Open Action Palette", action = function() require("qaero.core.actions").open_palette({ pane = "explorer" }) end },
       })
       return
     end
@@ -1297,7 +1516,7 @@ local function setup_explorer_keymaps(buf)
         {
           key = "c",
           label = is_conn and "Disconnect" or "Connect",
-          hl = is_conn and "QaeroTruncated" or "QaeroConnected",
+          hl = is_conn and "QaeroStatusWarning" or "QaeroConnectionActive",
           action = function() toggle_connect(false) end,
         },
         { key = "t", label = "Test Connectivity & TLS", action = function() connections.test(node.profile) end },
@@ -1310,15 +1529,14 @@ local function setup_explorer_keymaps(buf)
             local cur_tab = require("qaero.editor.tabs").current()
             if cur_tab and cur_tab.buf and vim.api.nvim_buf_is_valid(cur_tab.buf) then
               connections.bind_buffer(cur_tab.buf, node.profile)
-              vim.notify("Qaero: Bound active tab to " .. node.profile, vim.log.levels.INFO)
+              ui_comp.notify("Bound active tab to " .. node.profile, vim.log.levels.INFO)
             end
           end,
         },
-        { key = "i", label = "Inspect Connection Details", action = inspect_current },
+        { key = "i", label = "Inspect Connection Details", action = M.inspect_cursor },
         { key = "e", label = "Edit / Rename Profile", action = edit_current },
         { key = "d", label = "Delete Saved Profile", hl = "QaeroError", action = delete_node },
-        { key = "R", label = "Refresh Metadata Cache", action = refresh_current },
-        { key = "M", label = "Open Connections Manager", action = function() require("qaero.connections.manager").open() end },
+        { key = "R", label = "Refresh Metadata Cache", action = M.refresh_cursor },
       })
       return
     end
@@ -1327,80 +1545,35 @@ local function setup_explorer_keymaps(buf)
       local qual = (node.schema == "main") and string.format('"%s"', node.name)
         or string.format('"%s"."%s"', node.schema or "public", node.name)
       menu.open_actions(string.format("%s.%s", node.schema or "public", node.name), {
-        { key = "o", label = "Browse Preview Rows", hl = "QaeroConnected", action = function() M.browse_object(node.profile, node.kind, node.schema, node.name) end },
-        { key = "i", label = "Inspect Columns, Indexes & DDL", action = inspect_current },
+        { key = "o", label = "Browse Preview Rows", hl = "QaeroConnectionActive", action = function() M.browse_object(node.profile, node.kind, node.schema, node.name) end },
+        { key = "K", label = "Inspect Columns, Keys, Indexes & DDL", action = M.inspect_cursor },
+        { key = "F", label = "View Referenced Tables (Foreign Keys)", action = function() M.show_relations(node.profile, node.schema, node.name) end },
         { key = "g", label = "Generate SQL Template", action = function() generate_sql_for_node(node) end },
-        { key = "y", label = "Copy Qualified Name (" .. qual .. ")", action = copy_node_name },
+        { key = "y", label = "Copy Qualified Name (" .. qual .. ")", action = M.copy_cursor_name },
         { key = "Y", label = "Copy SELECT Query", action = copy_select_sql },
         { key = "s", label = "New SQL Tab for " .. node.profile, action = open_scratch_for_node },
-        {
-          key = "b",
-          label = "Bind Active Editor Tab to " .. node.profile,
-          hl = "QaeroAccent",
-          action = function()
-            local cur_tab = require("qaero.editor.tabs").current()
-            if cur_tab and cur_tab.buf and vim.api.nvim_buf_is_valid(cur_tab.buf) then
-              connections.bind_buffer(cur_tab.buf, node.profile)
-              vim.notify("Qaero: Bound active tab to " .. node.profile, vim.log.levels.INFO)
-            end
-          end,
-        },
         { key = "d", label = "Generate DROP Draft (Review Only)", hl = "QaeroError", action = delete_node },
       }, "Profile: " .. node.profile)
       return
     end
 
     menu.open_actions(node.name or "Node", {
+      { key = "K", label = "Inspect Metadata", action = M.inspect_cursor },
       { key = "s", label = "New SQL Tab", action = open_scratch_for_node },
-      { key = "y", label = "Copy Name", action = copy_node_name },
-      { key = "R", label = "Refresh Node", action = refresh_current },
-      { key = "a", label = "Add New Connection", action = function() connections.add_interactive() end },
-      { key = "M", label = "Open Connections Manager", action = function() require("qaero.connections.manager").open() end },
+      { key = "y", label = "Copy Name", action = M.copy_cursor_name },
+      { key = "R", label = "Refresh Node", action = M.refresh_cursor },
+      { key = "A", label = "Open Action Palette", action = function() require("qaero.core.actions").open_palette({ pane = "explorer", node = node }) end },
     }, "Profile: " .. node.profile)
   end
 
   local function show_explorer_help()
-    require("qaero.ui.menu").show_help("Qaero Sidebar Shortcuts", {
-      {
-        title = "Sidebar Modes & Filter",
-        items = {
-          { key = "1 / 2 / 3", label = "Switch Catalog / History / Saved (also H / L)" },
-          { key = "/", label = "Inline live filter (press <BS> to clear)", action = prompt_filter },
-          { key = "z / Z", label = "Maximize studio / zoom Sidebar pane" },
-        },
-      },
-      {
-        title = "Tree Navigation (nvim-tree style)",
-        items = {
-          { key = "l / <Right>", label = "Expand node (or step into first child)" },
-          { key = "h / <Left>", label = "Collapse node (or jump to parent)" },
-          { key = "<CR>", label = "Toggle expand / open history query" },
-          { key = "o / b", label = "Open / browse preview rows on table or view" },
-          { key = "<BS> / W", label = "Clear filter / collapse parent / collapse all" },
-          { key = "f", label = "Find table (Catalog) / Star entry (History)" },
-          { key = "R", label = "Refresh & invalidate metadata cache", action = refresh_current },
-        },
-      },
-      {
-        title = "Connections, Inspect & SQL",
-        items = {
-          { key = "a", label = "Add new database connection", hl = "QaeroConnected", action = function() connections.add_interactive() end },
-          { key = "e / r", label = "Edit / rename connection or saved query", action = edit_current },
-          { key = "d", label = "Delete connection / entry / DROP SQL draft", hl = "QaeroError", action = delete_node },
-          { key = "i / K", label = "Inspect columns, indexes, DDL / preview SQL", action = inspect_current },
-          { key = "g / s", label = "Generate SQL template / new SQL tab" },
-          { key = "y / Y", label = "Copy qualified name / copy SELECT query", action = copy_node_name },
-          { key = "t / c / x", label = "Test / connect / disconnect profile" },
-          { key = "m / M", label = "Context menu / Connections Manager dashboard", action = open_context_menu },
-        },
-      },
-    })
+    require("qaero.core.actions").show_help("explorer", { node = M.node_at_cursor() })
   end
 
   map("m", open_context_menu, "Open context action menu")
-  map("M", function() require("qaero.connections.manager").open() end, "Open Connections Manager Dashboard")
-  map("?", show_explorer_help, "Show sidebar shortcuts")
-  map("g?", show_explorer_help, "Show sidebar shortcuts")
+  map("M", function() require("qaero.connections.manager").open() end, "Open Connections Manager")
+  map("?", show_explorer_help, "Show explorer contextual help")
+  map("g?", show_explorer_help, "Show explorer contextual help")
   map("q", function()
     if layout.is_open() then
       layout.hide()
@@ -1413,6 +1586,17 @@ end
 ---Ensure the sidebar buffer exists and is registered with the Studio Layout Engine.
 ---@return integer
 function M.ensure_buffer()
+  -- Restore persisted expansion flags from logical workspace state when opening
+  if next(state.expanded) == nil then
+    local saved_exp = core_state.get().explorer_expanded
+    if type(saved_exp) == "table" then
+      for id, v in pairs(saved_exp) do
+        if v then
+          state.expanded[id] = true
+        end
+      end
+    end
+  end
   if not state.buf or not vim.api.nvim_buf_is_valid(state.buf) then
     state.buf = vim.api.nvim_create_buf(false, true)
     vim.bo[state.buf].buftype = "nofile"
@@ -1427,7 +1611,7 @@ function M.ensure_buffer()
   return state.buf
 end
 
----Open the sidebar (focuses inside Floating Studio if open, or opens standalone left split).
+---Open the sidebar (focuses inside Studio if open, or opens standalone left split).
 ---@param focus boolean|nil
 function M.open(focus)
   M.ensure_buffer()
@@ -1448,7 +1632,7 @@ function M.open(focus)
 
   if not state.split_win or not vim.api.nvim_win_is_valid(state.split_win) then
     local prev_win = vim.api.nvim_get_current_win()
-    local width = (config.options.ui.explorer and config.options.ui.explorer.width) or 34
+    local width = (config.options.ui.explorer and config.options.ui.explorer.width) or 32
     vim.cmd(string.format("topleft vertical %dsplit", width))
     state.split_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(state.split_win, state.buf)
@@ -1504,7 +1688,7 @@ function M.is_open()
   return state.split_win ~= nil and vim.api.nvim_win_is_valid(state.split_win)
 end
 
----Find a table/view across the active connection via `vim.ui.select`.
+---Fuzzy catalog search across tables and views using the unified Picker (no eager tree expansion).
 ---@param pattern string|nil
 function M.find_table(pattern)
   local prof = connections.get_buffer_profile(0) or connections.get_default_profile()
@@ -1519,35 +1703,50 @@ function M.find_table(pattern)
       connection_id = sess_entry.connection_id,
       pattern = pattern or "",
       include_system = config.options.ui.explorer.include_system == true,
-      limit = 200,
+      limit = 250,
     }, function(err, res)
       if err then
-        vim.notify("Qaero FindTable error: " .. security.redact(err.message or ""), vim.log.levels.ERROR)
+        ui_comp.notify("FindTable error: " .. (err.message or ""), vim.log.levels.ERROR)
         return
       end
       local tables = res.tables or {}
       if #tables == 0 then
-        vim.notify("Qaero: No matching tables found.", vim.log.levels.INFO)
+        ui_comp.notify("No matching catalog objects found.", vim.log.levels.INFO)
         return
       end
-      vim.ui.select(tables, {
-        prompt = string.format("Tables in %s:", profile_name),
+      picker.select(tables, {
+        title = string.format("Catalog Search (%s)", profile_name),
+        initial_query = pattern or "",
         format_item = function(t)
-          local est = t.row_estimate ~= nil and string.format(" (~%d rows)", t.row_estimate) or ""
-          return string.format("%s.%s [%s]%s", t.schema, t.name, t.kind, est)
+          return string.format("%s.%s", t.schema, t.name)
+        end,
+        format_category = function(t)
+          return t.kind or "table"
+        end,
+        format_meta = function(t)
+          return t.row_estimate ~= nil and (format_compact_count(t.row_estimate) .. " rows") or ""
         end,
       }, function(chosen)
         if not chosen then
           return
         end
-        vim.ui.select({ "Browse rows", "Inspect structure & DDL", "Open SELECT template" }, {
-          prompt = string.format("Action for %s.%s:", chosen.schema, chosen.name),
-        }, function(action)
-          if action == "Browse rows" then
+        local obj_actions = {
+          { id = "browse", label = "Browse records", category = "Action" },
+          { id = "inspect", label = "Inspect columns, keys, indexes & DDL", category = "Action" },
+          { id = "select", label = "Open SELECT template in new tab", category = "Action" },
+          { id = "relations", label = "Inspect foreign key references", category = "Action" },
+        }
+        picker.select(obj_actions, {
+          title = string.format("%s.%s", chosen.schema, chosen.name),
+        }, function(act)
+          if not act then return end
+          if act.id == "browse" then
             M.browse_object(profile_name, chosen.kind, chosen.schema, chosen.name)
-          elseif action == "Inspect structure & DDL" then
+          elseif act.id == "inspect" then
             M.inspect_object(profile_name, chosen.kind, chosen.schema, chosen.name)
-          elseif action == "Open SELECT template" then
+          elseif act.id == "relations" then
+            M.show_relations(profile_name, chosen.schema, chosen.name)
+          elseif act.id == "select" then
             rpc.request("metadata.generate_sql", {
               connection_id = sess_entry.connection_id,
               kind = chosen.kind,
@@ -1557,7 +1756,7 @@ function M.find_table(pattern)
               limit = config.options.results.batch_size or 100,
             }, function(gerr, gres)
               if gerr then
-                vim.notify("Qaero: " .. security.redact(gerr.message or ""), vim.log.levels.ERROR)
+                ui_comp.notify(gerr.message or "", vim.log.levels.ERROR)
                 return
               end
               editor.open_scratch({
@@ -1577,10 +1776,15 @@ function M.find_table(pattern)
     search_on(prof, entry)
   else
     connections.pick_and_connect({
-      prompt = "Select connection to find tables:",
+      prompt = "Select connection to search catalog:",
       on_selected = search_on,
     })
   end
+end
+
+---Expose internal tree state helpers for unit tests (pure state transition testing).
+function M._get_state_for_test()
+  return state
 end
 
 return M

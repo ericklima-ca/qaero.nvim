@@ -1,33 +1,95 @@
--- Minimalist, borderless table renderer with row numbers, Nerd Font type glyphs,
--- sticky-header split output (header_lines + body_lines), and column quick statistics.
+-- High-performance, semantic Data Grid renderer for qaero.nvim.
+-- Features:
+--   - Fast-path ASCII display width + exact multibyte/CJK/emoji/tab/multiline handling
+--   - Full semantic value highlighting (Number, String, Boolean, Date, Null, EmptyString, JSON, Binary, ForeignKey, Truncated)
+--   - Viewport-only lazy highlighting (`compute_line_highlights`) for O(visible_rows) redraw on 10,000+ rows
+--   - Column management (hide, reorder, custom width, auto-fit, freeze divider, reset)
+--   - Exact-value serialization (TSV, CSV, JSON, Markdown, Headers) never reading truncated display text
+
 local icons = require("qaero.ui.icons")
+local ui_comp = require("qaero.ui.components")
 
 local M = {}
 
-local function display_width(str)
-  return vim.fn.strdisplaywidth(str)
+local display_width = ui_comp.display_width
+
+---Compute a stable schema signature for column preference persistence.
+---Includes profile + exact ordered column names and types so unrelated queries never collide.
+---@param profile string|nil
+---@param columns table[]|nil
+---@return string
+function M.schema_signature(profile, columns)
+  if not columns or #columns == 0 then
+    return ""
+  end
+  local parts = { tostring(profile or "?") }
+  for _, c in ipairs(columns) do
+    parts[#parts + 1] = tostring(c.name or "") .. ":" .. tostring(c.data_type or c.kind or "")
+  end
+  return table.concat(parts, "|")
 end
 
----Sanitize a cell value for single-line table display (never mutating underlying cell.text).
+---Sanitize a cell value for single-line grid display (NEVER mutates underlying `cell.text`).
+---Distinguishes NULL, empty string `""`, zero `0`, false `false`, and truncated strings clearly.
 ---@param cell table|nil
 ---@param max_width integer
 ---@param null_display string
----@return string, boolean
+---@return string display_text, boolean is_null, boolean is_empty, boolean is_truncated
 function M.format_cell_display(cell, max_width, null_display)
   if not cell or cell.is_null then
-    return null_display, true
+    return null_display, true, false, false
   end
-  local text = tostring(cell.text or "")
-  text = text:gsub("\r\n", "↵"):gsub("\n", "↵"):gsub("\r", "↵"):gsub("\t", " ")
-
+  local raw = tostring(cell.text or "")
+  if raw == "" then
+    return '""', false, true, false
+  end
+  local text = raw
+  if text:find("[\r\n\t]") then
+    local nl_sym = icons.is_ascii() and "\\n" or "↵"
+    text = text:gsub("\r\n", nl_sym):gsub("\n", nl_sym):gsub("\r", nl_sym):gsub("\t", " ")
+  end
   if max_width > 3 and display_width(text) > max_width then
-    local truncated = vim.fn.strcharpart(text, 0, max_width - 1)
-    while display_width(truncated) > max_width - 1 and #truncated > 0 do
-      truncated = vim.fn.strcharpart(truncated, 0, vim.fn.strchars(truncated) - 1)
-    end
-    return truncated .. "…", false
+    local truncated = ui_comp.truncate_display(text, max_width)
+    return truncated, false, false, true
   end
-  return text, false
+  return text, false, false, false
+end
+
+---Determine the semantic highlight group for a typed cell without mutating its value.
+---@param cell table|nil
+---@param col table|nil
+---@param is_null boolean
+---@param is_empty boolean
+---@param is_truncated boolean
+---@param fk_map table|nil map of col_name_lower -> fk_meta
+---@return string|nil
+function M.classify_cell_hl(cell, col, is_null, is_empty, is_truncated, fk_map)
+  if is_null then
+    return "QaeroValueNull"
+  end
+  if is_empty then
+    return "QaeroValueEmptyString"
+  end
+  if fk_map and col and col.name and fk_map[col.name:lower()] then
+    return "QaeroValueForeignKey"
+  end
+  local kind = (cell and cell.kind) or (col and col.kind) or "other"
+  if kind == "integer" or kind == "float" or kind == "decimal" then
+    return "QaeroValueNumber"
+  elseif kind == "boolean" then
+    return "QaeroValueBoolean"
+  elseif kind == "date" or kind == "timestamp" or kind == "time" then
+    return "QaeroValueDate"
+  elseif kind == "json" then
+    return "QaeroValueJSON"
+  elseif kind == "binary" then
+    return "QaeroValueBinary"
+  elseif is_truncated then
+    return "QaeroValueTruncated"
+  elseif kind == "string" or kind == "uuid" then
+    return "QaeroValueString"
+  end
+  return nil
 end
 
 local function is_right_aligned(kind)
@@ -46,32 +108,61 @@ local function pad_cell(text, width, right_align)
   return text .. pad
 end
 
----@class RenderedTable
----@field header_lines string[]
----@field header_hls table[]
----@field body_lines string[]
----@field body_hls table[]
----@field lines string[]          Combined header + body lines (for non-sticky/split fallback)
----@field highlights table[]      Combined highlights for `lines`
----@field data_start_line integer 1-based line number of first data row in `lines`
----@field col_spans table[]       Column index descriptors
+---Resolve visible column ordering given optional user `col_prefs = { order?, hidden?, widths?, frozen? }`.
+---@param columns table[]
+---@param col_prefs table|nil
+---@return integer[] visible_orig_indices
+function M.resolve_visible_columns(columns, col_prefs)
+  local ncols = #(columns or {})
+  if ncols == 0 then
+    return {}
+  end
+  local hidden = (col_prefs and col_prefs.hidden) or {}
+  local order = col_prefs and col_prefs.order
+  local vis = {}
+  local seen = {}
 
----Render structured columns and rows into minimalist borderless lines with:
----  - Left `#` row number column
----  - Compact Nerd Font (or ASCII) type glyphs in column headers
----  - Sort arrows (`▲` / `▼`) when sorted
----  - Separate `header_lines` (2 lines for sticky float) and `body_lines` (scrollable data rows)
+  if type(order) == "table" and #order > 0 then
+    for _, idx in ipairs(order) do
+      if type(idx) == "number" and idx >= 1 and idx <= ncols and not seen[idx] then
+        seen[idx] = true
+        if not hidden[idx] then
+          vis[#vis + 1] = idx
+        end
+      end
+    end
+  end
+  for i = 1, ncols do
+    if not seen[i] and not hidden[i] then
+      vis[#vis + 1] = i
+    end
+  end
+  -- Never allow hiding every single column (keep col 1 as safety fallback)
+  if #vis == 0 then
+    vis[1] = 1
+  end
+  return vis
+end
+
+---Render structured columns and rows into minimalist borderless lines.
+---When `opts.lazy_highlights = true`, skips building O(rows*cols) body highlight tables upfront
+---and instead populates compact metadata so `compute_line_highlights` highlights ONLY visible viewport lines!
 ---@param columns table[]
 ---@param rows table[]
----@param opts table|nil { max_cell_width?: integer, show_types?: boolean, null_display?: string, sort_col?: integer, sort_asc?: boolean }
----@return RenderedTable
+---@param opts table|nil
+---@return table RenderedTable
 function M.render_table(columns, rows, opts)
   opts = opts or {}
   local max_w = opts.max_cell_width or 48
   local show_types = opts.show_types == true
+  local show_rownums = opts.show_row_numbers ~= false
   local null_display = opts.null_display or "NULL"
-  local sort_col = opts.sort_col
+  local sort_col = opts.sort_col -- original 1-based column index
   local sort_asc = opts.sort_asc ~= false
+  local col_prefs = opts.col_prefs or nil
+  local lazy_hl = opts.lazy_highlights == true
+  local fk_map = opts.fk_map or nil
+  local semantic = opts.semantic_highlighting ~= false
 
   if not columns or #columns == 0 then
     return {
@@ -83,114 +174,173 @@ function M.render_table(columns, rows, opts)
       highlights = {},
       data_start_line = 1,
       col_spans = {},
+      vis_cols = {},
+      widths = {},
+      rownum_w = 0,
+      show_row_numbers = show_rownums,
+      frozen_count = 0,
+      sep = icons.is_ascii() and "|" or "│",
+      frozen_sep = icons.is_ascii() and "||" or "┃",
+      fk_map = fk_map,
+      semantic = semantic,
     }
   end
 
-  local ncols = #columns
+  local vis_cols = M.resolve_visible_columns(columns, col_prefs)
+  local vcount = #vis_cols
   local nrows = #rows
-  local rownum_w = math.max(2, #tostring(math.max(1, nrows)))
+  local rownum_w = show_rownums and math.max(2, #tostring(math.max(1, nrows))) or 0
+  local frozen_count = math.max(0, math.min(vcount - 1, (col_prefs and col_prefs.frozen) or 0))
+  local custom_widths = (col_prefs and col_prefs.widths) or {}
+
+  local sep = icons.is_ascii() and "|" or "│"
+  local frozen_sep = icons.is_ascii() and "||" or "┃"
+  local hrule = icons.is_ascii() and "-" or "─"
+  local cross = icons.is_ascii() and "+" or "┼"
+  local sort_up = icons.get("sort_asc")
+  local sort_dn = icons.get("sort_desc")
 
   local widths = {}
   local header_labels = {}
   local header_types = {}
+  local col_kinds = {}
 
-  for c = 1, ncols do
-    local col = columns[c]
-    local name = tostring(col.name or ("col_" .. c))
+  for vc = 1, vcount do
+    local orig_c = vis_cols[vc]
+    local col = columns[orig_c]
+    local name = tostring(col.name or ("col_" .. orig_c))
     local eff_kind = col.kind
     if not eff_kind or eff_kind == "other" then
       for r = 1, math.min(nrows, 20) do
-        local cell = rows[r] and rows[r][c]
+        local cell = rows[r] and rows[r][orig_c]
         if cell and not cell.is_null and cell.kind and cell.kind ~= "other" and cell.kind ~= "null" then
           eff_kind = cell.kind
           break
         end
       end
     end
+    col_kinds[vc] = eff_kind or "other"
     local glyph = icons.for_kind(eff_kind)
     local sort_mark = ""
-    if sort_col == c then
-      sort_mark = sort_asc and " ▲" or " ▼"
+    if sort_col == orig_c then
+      sort_mark = sort_asc and (" " .. sort_up) or (" " .. sort_dn)
     end
     local label = (glyph ~= "" and (glyph .. " " .. name) or name) .. sort_mark
     local dtype = tostring(col.data_type or "")
-    header_labels[c] = label
-    header_types[c] = dtype
+    header_labels[vc] = label
+    header_types[vc] = dtype
 
-    local w = display_width(label)
-    if show_types and dtype ~= "" then
-      w = math.max(w, display_width(dtype))
+    if custom_widths[orig_c] then
+      widths[vc] = math.max(4, math.min(120, custom_widths[orig_c]))
+    else
+      local w = display_width(label)
+      if show_types and dtype ~= "" then
+        w = math.max(w, display_width(dtype))
+      end
+      widths[vc] = math.min(math.max(w, 2), max_w)
     end
-    widths[c] = math.min(math.max(w, 2), max_w)
   end
 
+  -- Sample width measurement: measure all rows up to 2,000 rows, or first 1,500 + last 200 on huge sets
+  -- so 10,000-row width discovery stays blazing fast while still handling wide values accurately!
   local formatted = {}
-  local is_null_grid = {}
+  local cell_flags = {} -- compact packed flags per cell: 1=null, 2=empty, 4=trunc
   for r = 1, nrows do
     local row = rows[r]
     local frow = {}
-    local nrow = {}
-    for c = 1, ncols do
-      local disp, is_null = M.format_cell_display(row[c], max_w, null_display)
-      frow[c] = disp
-      nrow[c] = is_null
-      local dw = display_width(disp)
-      if dw > widths[c] then
-        widths[c] = math.min(dw, max_w)
+    local flrow = {}
+    local measure_w = (nrows <= 2000) or (r <= 1500) or (r > nrows - 200)
+    for vc = 1, vcount do
+      local orig_c = vis_cols[vc]
+      local col_max = custom_widths[orig_c] or max_w
+      local disp, is_null, is_empty, is_trunc = M.format_cell_display(row[orig_c], col_max, null_display)
+      frow[vc] = disp
+      flrow[vc] = (is_null and 1 or 0) + (is_empty and 2 or 0) + (is_trunc and 4 or 0)
+      if measure_w and not custom_widths[orig_c] then
+        local dw = display_width(disp)
+        if dw > widths[vc] then
+          widths[vc] = math.min(dw, max_w)
+        end
       end
     end
     formatted[r] = frow
-    is_null_grid[r] = nrow
+    cell_flags[r] = flrow
   end
 
   local header_lines = {}
   local header_hls = {}
   local col_spans = {}
 
-  -- Header Line 1: ` # │ 󰃭 date │ ...`
-  local hparts = { " " .. pad_cell("#", rownum_w, true) .. " " }
-  local byte_pos = #hparts[1]
-  header_hls[#header_hls + 1] = { line = 0, col_start = 0, col_end = byte_pos, hl = "QaeroRowNum" }
+  -- Header Line 1
+  local hparts = {}
+  local byte_pos = 0
+  if show_rownums then
+    local rn = " " .. pad_cell("#", rownum_w, true) .. " "
+    hparts[#hparts + 1] = rn
+    byte_pos = #rn
+    header_hls[#header_hls + 1] = { line = 0, col_start = 0, col_end = byte_pos, hl = "QaeroRowNum" }
+  end
 
-  for c = 1, ncols do
-    hparts[#hparts + 1] = "│"
-    header_hls[#header_hls + 1] = { line = 0, col_start = byte_pos, col_end = byte_pos + #"│", hl = "QaeroBorder" }
-    byte_pos = byte_pos + #"│"
-
-    local label = header_labels[c]
-    if display_width(label) > widths[c] then
-      label = vim.fn.strcharpart(label, 0, math.max(1, widths[c] - 1)) .. "…"
+  for vc = 1, vcount do
+    local orig_c = vis_cols[vc]
+    if show_rownums or vc > 1 then
+      local div = (frozen_count > 0 and vc == frozen_count + 1) and frozen_sep or sep
+      local div_hl = (frozen_count > 0 and vc == frozen_count + 1) and "QaeroGridFrozenSep" or "QaeroBorder"
+      hparts[#hparts + 1] = div
+      header_hls[#header_hls + 1] = { line = 0, col_start = byte_pos, col_end = byte_pos + #div, hl = div_hl }
+      byte_pos = byte_pos + #div
     end
-    local padded = " " .. pad_cell(label, widths[c], false) .. " "
+
+    local label = header_labels[vc]
+    if display_width(label) > widths[vc] then
+      label = ui_comp.truncate_display(label, widths[vc])
+    end
+    local padded = " " .. pad_cell(label, widths[vc], false) .. " "
     local start_b = byte_pos
     local end_b = byte_pos + #padded
-    col_spans[c] = { col_index = c, byte_start = start_b, byte_end = end_b }
+    col_spans[vc] = {
+      col_index = orig_c,
+      vis_index = vc,
+      name = columns[orig_c].name,
+      width = widths[vc],
+      byte_start = start_b,
+      byte_end = end_b,
+      frozen = vc <= frozen_count,
+    }
     header_hls[#header_hls + 1] = {
       line = 0,
       col_start = start_b + 1,
       col_end = end_b - 1,
-      hl = (sort_col == c) and "QaeroAccent" or "QaeroColumnHeader",
+      hl = (sort_col == orig_c) and "QaeroGridHeaderSorted" or "QaeroGridHeader",
     }
     hparts[#hparts + 1] = padded
     byte_pos = end_b
   end
   header_lines[1] = table.concat(hparts)
 
-  -- Optional type row when toggled explicitly (non-sticky or expanded header)
+  -- Optional Type Row
   if show_types then
-    local tparts = { " " .. string.rep(" ", rownum_w) .. " " }
-    local tpos = #tparts[1]
+    local tparts = {}
+    local tpos = 0
     local tlnum = #header_lines
-    for c = 1, ncols do
-      tparts[#tparts + 1] = "│"
-      header_hls[#header_hls + 1] = { line = tlnum, col_start = tpos, col_end = tpos + #"│", hl = "QaeroBorder" }
-      tpos = tpos + #"│"
-
-      local dtype = header_types[c]
-      if display_width(dtype) > widths[c] then
-        dtype = vim.fn.strcharpart(dtype, 0, math.max(1, widths[c] - 1)) .. "…"
+    if show_rownums then
+      local rn = " " .. string.rep(" ", rownum_w) .. " "
+      tparts[#tparts + 1] = rn
+      tpos = #rn
+    end
+    for vc = 1, vcount do
+      if show_rownums or vc > 1 then
+        local div = (frozen_count > 0 and vc == frozen_count + 1) and frozen_sep or sep
+        local div_hl = (frozen_count > 0 and vc == frozen_count + 1) and "QaeroGridFrozenSep" or "QaeroBorder"
+        tparts[#tparts + 1] = div
+        header_hls[#header_hls + 1] = { line = tlnum, col_start = tpos, col_end = tpos + #div, hl = div_hl }
+        tpos = tpos + #div
       end
-      local padded = " " .. pad_cell(dtype, widths[c], false) .. " "
+      local dtype = header_types[vc]
+      if display_width(dtype) > widths[vc] then
+        dtype = ui_comp.truncate_display(dtype, widths[vc])
+      end
+      local padded = " " .. pad_cell(dtype, widths[vc], false) .. " "
       header_hls[#header_hls + 1] = {
         line = tlnum,
         col_start = tpos + 1,
@@ -203,84 +353,124 @@ function M.render_table(columns, rows, opts)
     header_lines[#header_lines + 1] = table.concat(tparts)
   end
 
-  -- Divider Rule: `───┼────────┼────`
-  local rule_segs = { string.rep("─", rownum_w + 2) }
-  for c = 1, ncols do
-    rule_segs[#rule_segs + 1] = string.rep("─", widths[c] + 2)
+  -- Divider Rule
+  local rule_segs = {}
+  if show_rownums then
+    rule_segs[#rule_segs + 1] = string.rep(hrule, rownum_w + 2)
   end
-  local rule_line = table.concat(rule_segs, "┼")
+  for vc = 1, vcount do
+    rule_segs[#rule_segs + 1] = string.rep(hrule, widths[vc] + 2)
+  end
+  local rule_line = table.concat(rule_segs, cross)
   local rule_lnum = #header_lines
   header_lines[#header_lines + 1] = rule_line
   header_hls[#header_hls + 1] = { line = rule_lnum, col_start = 0, col_end = #rule_line, hl = "QaeroBorder" }
 
-  -- Data rows (body)
+  -- Body lines
   local body_lines = {}
   local body_hls = {}
+  local rparts = {} -- reuse scratch array across rows to cut GC pressure dramatically!
   for r = 1, nrows do
+    local nparts = 0
+    local rpos = 0
     local rlnum = r - 1
-    local num_str = " " .. pad_cell(tostring(r), rownum_w, true) .. " "
-    local rparts = { num_str }
-    local rpos = #num_str
-    body_hls[#body_hls + 1] = { line = rlnum, col_start = 0, col_end = rpos, hl = "QaeroRowNum" }
+
+    if show_rownums then
+      local num_str = " " .. pad_cell(tostring(r), rownum_w, true) .. " "
+      nparts = nparts + 1
+      rparts[nparts] = num_str
+      rpos = #num_str
+      if not lazy_hl then
+        body_hls[#body_hls + 1] = { line = rlnum, col_start = 0, col_end = rpos, hl = "QaeroRowNum" }
+      end
+    end
 
     local raw_row = rows[r]
     local frow = formatted[r]
-    local nrow = is_null_grid[r]
+    local flrow = cell_flags[r]
 
-    for c = 1, ncols do
-      rparts[#rparts + 1] = "│"
-      body_hls[#body_hls + 1] = { line = rlnum, col_start = rpos, col_end = rpos + #"│", hl = "QaeroBorder" }
-      rpos = rpos + #"│"
-
-      local cell = raw_row[c]
-      local is_null = nrow[c]
-      local kind = (cell and cell.kind) or (columns[c] and columns[c].kind) or "other"
-      local right_align = (not is_null) and is_right_aligned(kind)
-      local padded = " " .. pad_cell(frow[c], widths[c], right_align) .. " "
-
-      local hl = nil
-      if is_null then
-        hl = "QaeroNull"
-      elseif kind == "integer" or kind == "float" or kind == "decimal" then
-        hl = "QaeroNumber"
-      elseif kind == "boolean" then
-        hl = "QaeroBoolean"
-      end
-      if hl then
-        body_hls[#body_hls + 1] = {
-          line = rlnum,
-          col_start = rpos + 1,
-          col_end = rpos + #padded - 1,
-          hl = hl,
-        }
+    for vc = 1, vcount do
+      local orig_c = vis_cols[vc]
+      if show_rownums or vc > 1 then
+        local div = (frozen_count > 0 and vc == frozen_count + 1) and frozen_sep or sep
+        nparts = nparts + 1
+        rparts[nparts] = div
+        if not lazy_hl then
+          local div_hl = (frozen_count > 0 and vc == frozen_count + 1) and "QaeroGridFrozenSep" or "QaeroBorder"
+          body_hls[#body_hls + 1] = { line = rlnum, col_start = rpos, col_end = rpos + #div, hl = div_hl }
+        end
+        rpos = rpos + #div
       end
 
-      rparts[#rparts + 1] = padded
+      local cell = raw_row[orig_c]
+      local flags = flrow[vc]
+      local is_null = (flags % 2) == 1
+      local is_empty = (math.floor(flags / 2) % 2) == 1
+      local is_trunc = (math.floor(flags / 4) % 2) == 1
+      local kind = (cell and cell.kind) or col_kinds[vc]
+      local right_align = (not is_null) and (not is_empty) and is_right_aligned(kind)
+      local disp = frow[vc]
+      if display_width(disp) > widths[vc] then
+        disp = ui_comp.truncate_display(disp, widths[vc])
+      end
+      local padded = " " .. pad_cell(disp, widths[vc], right_align) .. " "
+
+      if not lazy_hl and semantic then
+        local hl = M.classify_cell_hl(cell, columns[orig_c], is_null, is_empty, is_trunc, fk_map)
+        if hl then
+          body_hls[#body_hls + 1] = {
+            line = rlnum,
+            col_start = rpos + 1,
+            col_end = rpos + #padded - 1,
+            hl = hl,
+          }
+        end
+      end
+
+      nparts = nparts + 1
+      rparts[nparts] = padded
       rpos = rpos + #padded
     end
-    body_lines[r] = table.concat(rparts)
+
+    body_lines[r] = table.concat(rparts, "", 1, nparts)
   end
 
-  -- Combined lines/highlights for non-sticky fallback & backwards compatibility
-  local lines = {}
-  local highlights = {}
-  for _, l in ipairs(header_lines) do
-    lines[#lines + 1] = l
-  end
-  for _, h in ipairs(header_hls) do
-    highlights[#highlights + 1] = h
-  end
   local header_count = #header_lines
-  for _, l in ipairs(body_lines) do
-    lines[#lines + 1] = l
-  end
-  for _, h in ipairs(body_hls) do
-    highlights[#highlights + 1] = {
-      line = h.line + header_count,
-      col_start = h.col_start,
-      col_end = h.col_end,
-      hl = h.hl,
-    }
+  local lines = nil
+  local highlights = nil
+  if not lazy_hl then
+    lines = {}
+    highlights = {}
+    for _, l in ipairs(header_lines) do
+      lines[#lines + 1] = l
+    end
+    for _, h in ipairs(header_hls) do
+      highlights[#highlights + 1] = h
+    end
+    for _, l in ipairs(body_lines) do
+      lines[#lines + 1] = l
+    end
+    for _, h in ipairs(body_hls) do
+      highlights[#highlights + 1] = {
+        line = h.line + header_count,
+        col_start = h.col_start,
+        col_end = h.col_end,
+        hl = h.hl,
+      }
+    end
+  elseif opts.body_only then
+    -- Sticky-header mode only uses header_lines + body_lines; skip duplicating 10k strings!
+    lines = body_lines
+    highlights = {}
+  else
+    lines = {}
+    for _, l in ipairs(header_lines) do
+      lines[#lines + 1] = l
+    end
+    for _, l in ipairs(body_lines) do
+      lines[#lines + 1] = l
+    end
+    highlights = {}
   end
 
   return {
@@ -292,52 +482,352 @@ function M.render_table(columns, rows, opts)
     highlights = highlights,
     data_start_line = header_count + 1,
     col_spans = col_spans,
+    vis_cols = vis_cols,
+    columns = columns,
+    widths = widths,
+    cell_flags = cell_flags,
+    rownum_w = rownum_w,
+    show_row_numbers = show_rownums,
+    frozen_count = frozen_count,
+    sep = sep,
+    frozen_sep = frozen_sep,
+    fk_map = fk_map,
+    semantic = semantic,
   }
 end
 
----Determine which 1-based (row_index, col_index) corresponds to a cursor position.
----Works identically for BOTH sticky body buffers (`header_offset = 0`, `first_data_line = 1`)
----and combined buffers (`header_offset + rendered.data_start_line`).
----@param rendered RenderedTable
+---Find exact byte spans of each visible cell on a rendered data row string (Unicode-safe!).
+---@param rendered table
+---@param line_str string
+---@return table[] spans { vis_index, orig_index, byte_start, byte_end, div_start, div_end, frozen_div }
+function M.row_cell_spans(rendered, line_str)
+  local spans = {}
+  local vcount = #(rendered.vis_cols or {})
+  if vcount == 0 or not line_str or line_str == "" then
+    return spans
+  end
+  local sep = rendered.sep or "│"
+  local fsep = rendered.frozen_sep or "┃"
+  local fcnt = rendered.frozen_count or 0
+  local show_rn = rendered.show_row_numbers ~= false
+
+  local pos = 1
+  if show_rn then
+    -- Skip row number prefix up to first separator
+    local div = (fcnt == 0) and sep or sep
+    local s, e = line_str:find(div, pos, true)
+    if not s then
+      return spans
+    end
+    spans.rownum_end = s - 1
+    pos = s
+  end
+
+  for vc = 1, vcount do
+    local div_start, div_end, is_fdiv = nil, nil, false
+    if show_rn or vc > 1 then
+      local expected_div = (fcnt > 0 and vc == fcnt + 1) and fsep or sep
+      if line_str:sub(pos, pos + #expected_div - 1) == expected_div then
+        div_start = pos - 1
+        div_end = pos - 1 + #expected_div
+        is_fdiv = (fcnt > 0 and vc == fcnt + 1)
+        pos = pos + #expected_div
+      end
+    end
+    local cell_start = pos - 1
+    -- Find next divider
+    local next_pos = nil
+    if vc < vcount then
+      local next_div = (fcnt > 0 and (vc + 1) == fcnt + 1) and fsep or sep
+      local ns = line_str:find(next_div, pos, true)
+      next_pos = ns
+    end
+    local cell_end = next_pos and (next_pos - 1) or #line_str
+    spans[vc] = {
+      vis_index = vc,
+      orig_index = rendered.vis_cols[vc],
+      byte_start = cell_start,
+      byte_end = cell_end,
+      div_start = div_start,
+      div_end = div_end,
+      frozen_div = is_fdiv,
+    }
+    if not next_pos then
+      break
+    end
+    pos = next_pos
+  end
+  return spans
+end
+
+---Compute semantic highlights for ONE visible data row (called by viewport decoration provider).
+---O(ncols) per visible line — zero work for off-screen rows!
+---@param rendered table
+---@param rows table[]
+---@param row_idx integer 1-based row index
+---@param line_str string
+---@param opts table|nil { cursor_row?: integer, cursor_vis_col?: integer, selection?: table, alternating?: boolean, hl_cursor_cell?: boolean }
+---@return table[] list of { col_start, col_end, hl, priority? }
+function M.compute_line_highlights(rendered, rows, row_idx, line_str, opts)
+  opts = opts or {}
+  local out = {}
+  local row = rows and rows[row_idx]
+  if not rendered or not row or not line_str or line_str == "" then
+    return out
+  end
+
+  local spans = M.row_cell_spans(rendered, line_str)
+  if spans.rownum_end and spans.rownum_end > 0 then
+    out[#out + 1] = { col_start = 0, col_end = spans.rownum_end, hl = "QaeroRowNum", priority = 110 }
+  end
+
+  local flags_row = rendered.cell_flags and rendered.cell_flags[row_idx]
+  local cols = rendered.columns or {}
+  local sel = opts.selection
+  local is_cursor_row = (opts.cursor_row == row_idx)
+
+  for vc = 1, #spans do
+    local sp = spans[vc]
+    if sp.div_start then
+      out[#out + 1] = {
+        col_start = sp.div_start,
+        col_end = sp.div_end,
+        hl = sp.frozen_div and "QaeroGridFrozenSep" or "QaeroBorder",
+        priority = 110,
+      }
+    end
+
+    if rendered.semantic then
+      local orig_c = sp.orig_index
+      local cell = row[orig_c]
+      local flags = flags_row and flags_row[vc] or 0
+      local is_null = (flags % 2) == 1
+      local is_empty = (math.floor(flags / 2) % 2) == 1
+      local is_trunc = (math.floor(flags / 4) % 2) == 1
+      local hl = M.classify_cell_hl(cell, cols[orig_c], is_null, is_empty, is_trunc, rendered.fk_map)
+      if hl and sp.byte_end > sp.byte_start + 1 then
+        out[#out + 1] = {
+          col_start = sp.byte_start + 1,
+          col_end = math.max(sp.byte_start + 1, sp.byte_end - 1),
+          hl = hl,
+          priority = 120,
+        }
+      end
+    end
+
+    -- Active selection highlight
+    if sel then
+      local in_sel = false
+      if sel.mode == "row" then
+        in_sel = (row_idx >= sel.r1 and row_idx <= sel.r2)
+      elseif sel.mode == "col" then
+        in_sel = (vc >= sel.c1 and vc <= sel.c2)
+      elseif sel.mode == "cell" or sel.mode == "rect" then
+        in_sel = (row_idx >= sel.r1 and row_idx <= sel.r2 and vc >= sel.c1 and vc <= sel.c2)
+      end
+      if in_sel then
+        out[#out + 1] = {
+          col_start = sp.byte_start,
+          col_end = sp.byte_end,
+          hl = "QaeroGridSelection",
+          priority = 140,
+        }
+      end
+    end
+
+    -- Active cursor cell highlight (distinct from cursor row!)
+    if opts.hl_cursor_cell ~= false and is_cursor_row and opts.cursor_vis_col == vc then
+      out[#out + 1] = {
+        col_start = sp.byte_start,
+        col_end = sp.byte_end,
+        hl = "QaeroGridCursorCell",
+        priority = 150,
+      }
+    end
+  end
+
+  return out
+end
+
+---Determine which 1-based `(row_index, orig_col_index, vis_col_index)` corresponds to a cursor position.
+---@param rendered table
 ---@param line_str string
 ---@param cursor_line integer 1-based line in buffer
 ---@param cursor_col integer 0-based byte offset on cursor_line
----@param header_offset integer number of lines preceding the data rows
+---@param header_offset integer
 ---@param total_rows integer
----@param is_body_only boolean|nil true when rendering body lines separately in sticky mode
----@return integer|nil, integer|nil
+---@param is_body_only boolean|nil
+---@return integer|nil row_idx, integer|nil orig_col_idx, integer|nil vis_col_idx
 function M.cell_at_cursor(rendered, line_str, cursor_line, cursor_col, header_offset, total_rows, is_body_only)
   if not rendered or total_rows <= 0 then
-    return nil, nil
+    return nil, nil, nil
   end
   local first_row_line = is_body_only and (header_offset + 1) or (header_offset + rendered.data_start_line)
   local row_idx = cursor_line - first_row_line + 1
   if row_idx < 1 or row_idx > total_rows then
-    return nil, nil
+    return nil, nil, nil
   end
 
-  -- Borderless grid: `<rownum> │ col1 │ col2 │ ...`
-  -- Number of `│` delimiters before cursor maps 1-to-1 to column index (0 -> col 1).
-  local prefix = line_str:sub(1, cursor_col + 1)
-  local sep_count = 0
-  local idx = 1
-  while true do
-    local s, e = prefix:find("│", idx, true)
-    if not s then
-      break
+  local spans = M.row_cell_spans(rendered, line_str)
+  if #spans == 0 then
+    return row_idx, rendered.vis_cols and rendered.vis_cols[1] or 1, 1
+  end
+
+  for vc = 1, #spans do
+    local sp = spans[vc]
+    if cursor_col < sp.byte_end then
+      return row_idx, sp.orig_index, vc
     end
-    sep_count = sep_count + 1
-    idx = e + 1
+  end
+  local last = spans[#spans]
+  return row_idx, last.orig_index, #spans
+end
+
+---Return the 0-based byte offset to jump the cursor cleanly onto visible column `vis_col` of `line_str`.
+---@param rendered table
+---@param line_str string
+---@param vis_col integer
+---@return integer|nil
+function M.col_cursor_byte(rendered, line_str, vis_col)
+  local spans = M.row_cell_spans(rendered, line_str)
+  local sp = spans[vis_col]
+  if not sp then
+    return nil
+  end
+  return math.min(math.max(0, #line_str - 1), sp.byte_start + 1)
+end
+
+local function csv_escape(s)
+  if s:find('[,"\r\n]') then
+    return '"' .. s:gsub('"', '""') .. '"'
+  end
+  return s
+end
+
+local function md_escape(s)
+  return s:gsub("|", "\\|"):gsub("\r\n", " "):gsub("[\r\n]", " ")
+end
+
+local function json_escape_str(s)
+  return vim.json.encode(s)
+end
+
+---Serialize an exact subset of rows & columns into TSV / CSV / JSON / Markdown / Headers.
+---Always uses underlying lossless `cell.text` / `cell.is_null`, NEVER truncated display strings!
+---@param columns table[]
+---@param rows table[]
+---@param orig_col_indices integer[]
+---@param row_indices integer[]
+---@param fmt "tsv"|"csv"|"json"|"markdown"|"headers"
+---@return string
+function M.serialize_selection(columns, rows, orig_col_indices, row_indices, fmt)
+  local headers = {}
+  for _, ci in ipairs(orig_col_indices) do
+    headers[#headers + 1] = tostring((columns[ci] and columns[ci].name) or ("col_" .. ci))
   end
 
-  local ncols = #rendered.col_spans
-  if sep_count < 1 then
-    return row_idx, 1
+  if fmt == "headers" then
+    return table.concat(headers, ", ")
   end
-  if sep_count > ncols then
-    return row_idx, ncols
+
+  if fmt == "json" then
+    local recs = {}
+    for _, ri in ipairs(row_indices) do
+      local row = rows[ri]
+      if row then
+        local fields = {}
+        for _, ci in ipairs(orig_col_indices) do
+          local col = columns[ci]
+          local cell = row[ci]
+          local k = json_escape_str(tostring((col and col.name) or ("col_" .. ci)))
+          local v
+          if not cell or cell.is_null then
+            v = "null"
+          elseif cell.kind == "boolean" then
+            local low = tostring(cell.text or ""):lower()
+            v = (low == "true" or low == "t" or low == "1") and "true" or "false"
+          elseif cell.kind == "integer" or cell.kind == "float" or cell.kind == "decimal" then
+            local raw = tostring(cell.text or "")
+            -- Preserve exact JSON numeric literal when valid JSON number; quote NaN/Infinity or huge precision if needed
+            if raw:match("^%-?%d+%.?%d*$") and #raw <= 15 then
+              v = raw
+            else
+              v = json_escape_str(raw)
+            end
+          elseif cell.kind == "json" then
+            local ok_j = pcall(vim.json.decode, tostring(cell.text or ""))
+            v = ok_j and tostring(cell.text) or json_escape_str(tostring(cell.text or ""))
+          else
+            v = json_escape_str(tostring(cell.text or ""))
+          end
+          fields[#fields + 1] = "    " .. k .. ": " .. v
+        end
+        recs[#recs + 1] = "  {\n" .. table.concat(fields, ",\n") .. "\n  }"
+      end
+    end
+    return "[\n" .. table.concat(recs, ",\n") .. "\n]"
   end
-  return row_idx, sep_count
+
+  if fmt == "markdown" then
+    local out = {}
+    local hcells = {}
+    local seps = {}
+    for _, h in ipairs(headers) do
+      hcells[#hcells + 1] = md_escape(h)
+      seps[#seps + 1] = "---"
+    end
+    out[#out + 1] = "| " .. table.concat(hcells, " | ") .. " |"
+    out[#out + 1] = "| " .. table.concat(seps, " | ") .. " |"
+    for _, ri in ipairs(row_indices) do
+      local row = rows[ri]
+      if row then
+        local vals = {}
+        for _, ci in ipairs(orig_col_indices) do
+          local cell = row[ci]
+          local txt = (not cell or cell.is_null) and "NULL" or tostring(cell.text or "")
+          vals[#vals + 1] = md_escape(txt)
+        end
+        out[#out + 1] = "| " .. table.concat(vals, " | ") .. " |"
+      end
+    end
+    return table.concat(out, "\n")
+  end
+
+  local out = {}
+  if fmt == "csv" then
+    local hcells = {}
+    for _, h in ipairs(headers) do
+      hcells[#hcells + 1] = csv_escape(h)
+    end
+    out[#out + 1] = table.concat(hcells, ",")
+    for _, ri in ipairs(row_indices) do
+      local row = rows[ri]
+      if row then
+        local vals = {}
+        for _, ci in ipairs(orig_col_indices) do
+          local cell = row[ci]
+          local txt = (not cell or cell.is_null) and "" or tostring(cell.text or "")
+          vals[#vals + 1] = csv_escape(txt)
+        end
+        out[#out + 1] = table.concat(vals, ",")
+      end
+    end
+    return table.concat(out, "\n")
+  end
+
+  -- Default TSV
+  for _, ri in ipairs(row_indices) do
+    local row = rows[ri]
+    if row then
+      local vals = {}
+      for _, ci in ipairs(orig_col_indices) do
+        local cell = row[ci]
+        vals[#vals + 1] = (not cell or cell.is_null) and "NULL" or tostring(cell.text or "")
+      end
+      out[#out + 1] = table.concat(vals, "\t")
+    end
+  end
+  return table.concat(out, "\n")
 end
 
 ---Compute instant client-side summary statistics for a column across loaded rows.
