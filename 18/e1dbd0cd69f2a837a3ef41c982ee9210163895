@@ -1,0 +1,14 @@
+LICENSE
+  h_e33e178e7fff6d 1-21
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "18e1dbd0cd69f2a837a3ef41c982ee9210163895",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
