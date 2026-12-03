@@ -270,6 +270,10 @@ func (s *Session) listColumnsAsNodes(ctx context.Context, schema, table string) 
 				"data_type":   c.DataType,
 				"nullable":    c.Nullable,
 				"primary_key": c.PrimaryKey,
+				"foreign_key": c.ForeignKey,
+				"ref_schema":  c.RefSchema,
+				"ref_table":   c.RefTable,
+				"ref_column":  c.RefColumn,
 				"default":     c.Default,
 			},
 		})
@@ -315,8 +319,12 @@ func (s *Session) listConstraintsAsNodes(ctx context.Context, schema, table stri
 			Name:        con.Name,
 			HasChildren: false,
 			Extra: map[string]any{
-				"type":       con.Type,
-				"definition": con.Definition,
+				"type":        con.Type,
+				"columns":     con.Columns,
+				"ref_schema":  con.RefSchema,
+				"ref_table":   con.RefTable,
+				"ref_columns": con.RefColumns,
+				"definition":  con.Definition,
 			},
 		})
 	}
@@ -495,7 +503,50 @@ ORDER BY a.attnum;`
 		}
 		cols = append(cols, c)
 	}
-	return cols, wrapPGError(rows.Err(), q, s.redactor)
+	if err := rows.Err(); err != nil {
+		return nil, wrapPGError(err, q, s.redactor)
+	}
+
+	// Enrich columns with exact foreign key targets from pg_constraint (contype = 'f').
+	const fkQ = `
+SELECT a.attname AS col_name,
+       COALESCE(rn.nspname, '') AS ref_schema,
+       COALESCE(rc.relname, '') AS ref_table,
+       COALESCE(ra.attname, '') AS ref_col
+FROM pg_constraint con
+JOIN pg_class c ON c.oid = con.conrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN unnest(con.conkey) WITH ORDINALITY AS ck(attnum, ord) ON true
+JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = ck.attnum
+LEFT JOIN pg_class rc ON rc.oid = con.confrelid
+LEFT JOIN pg_namespace rn ON rn.oid = rc.relnamespace
+LEFT JOIN unnest(con.confkey) WITH ORDINALITY AS fk(attnum, ord) ON fk.ord = ck.ord
+LEFT JOIN pg_attribute ra ON ra.attrelid = con.confrelid AND ra.attnum = fk.attnum
+WHERE n.nspname = $1 AND c.relname = $2 AND con.contype = 'f';`
+	if fkRows, fkErr := s.pool.Query(ctx, fkQ, schema, table); fkErr == nil {
+		type fkRef struct {
+			refSchema string
+			refTable  string
+			refCol    string
+		}
+		fkMap := make(map[string]fkRef)
+		for fkRows.Next() {
+			var colName, rSch, rTbl, rCol string
+			if err := fkRows.Scan(&colName, &rSch, &rTbl, &rCol); err == nil {
+				fkMap[colName] = fkRef{refSchema: rSch, refTable: rTbl, refCol: rCol}
+			}
+		}
+		fkRows.Close()
+		for i := range cols {
+			if ref, ok := fkMap[cols[i].Name]; ok {
+				cols[i].ForeignKey = true
+				cols[i].RefSchema = ref.refSchema
+				cols[i].RefTable = ref.refTable
+				cols[i].RefColumn = ref.refCol
+			}
+		}
+	}
+	return cols, nil
 }
 
 func (s *Session) fetchConstraints(ctx context.Context, schema, table string) ([]drivers.ConstraintDetail, error) {

@@ -166,6 +166,10 @@ func (s *Session) listColumnsAsNodes(ctx context.Context, schema, table string) 
 				"data_type":   c.DataType,
 				"nullable":    c.Nullable,
 				"primary_key": c.PrimaryKey,
+				"foreign_key": c.ForeignKey,
+				"ref_schema":  c.RefSchema,
+				"ref_table":   c.RefTable,
+				"ref_column":  c.RefColumn,
 				"default":     c.Default,
 			},
 		})
@@ -218,8 +222,12 @@ func (s *Session) listConstraintsAsNodes(ctx context.Context, schema, table stri
 			Name:        con.Name,
 			HasChildren: false,
 			Extra: map[string]any{
-				"type":       con.Type,
-				"definition": con.Definition,
+				"type":        con.Type,
+				"columns":     con.Columns,
+				"ref_schema":  con.RefSchema,
+				"ref_table":   con.RefTable,
+				"ref_columns": con.RefColumns,
+				"definition":  con.Definition,
 			},
 		})
 	}
@@ -332,6 +340,36 @@ func (s *Session) fetchColumns(ctx context.Context, schema, table string) ([]dri
 	}
 	if err := rows.Err(); err != nil {
 		return nil, wrapSQLiteError(err, s.redactor)
+	}
+
+	// Enrich columns with exact foreign key references via PRAGMA foreign_key_list (zero guessing).
+	fkQ := fmt.Sprintf(`PRAGMA %s.foreign_key_list(%s)`, security.MustQuoteIdent(sch), security.MustQuoteIdent(table))
+	if fkRows, err := s.db.QueryContext(ctx, fkQ); err == nil {
+		type fkRef struct {
+			refTable string
+			refCol   string
+		}
+		fkMap := make(map[string]fkRef)
+		for fkRows.Next() {
+			var id, seq int
+			var refTable, fromCol, onUpdate, onDelete, match string
+			var toCol sql.NullString
+			if err := fkRows.Scan(&id, &seq, &refTable, &fromCol, &toCol, &onUpdate, &onDelete, &match); err == nil {
+				fkMap[strings.ToLower(fromCol)] = fkRef{
+					refTable: refTable,
+					refCol:   toCol.String,
+				}
+			}
+		}
+		_ = fkRows.Close()
+		for i := range cols {
+			if ref, ok := fkMap[strings.ToLower(cols[i].Name)]; ok {
+				cols[i].ForeignKey = true
+				cols[i].RefSchema = sch
+				cols[i].RefTable = ref.refTable
+				cols[i].RefColumn = ref.refCol
+			}
+		}
 	}
 	return cols, nil
 }

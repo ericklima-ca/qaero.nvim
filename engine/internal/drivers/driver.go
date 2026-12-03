@@ -98,6 +98,10 @@ type ColumnDetail struct {
 	Nullable   bool   `json:"nullable"`
 	Default    string `json:"default,omitempty"`
 	PrimaryKey bool   `json:"primary_key"`
+	ForeignKey bool   `json:"foreign_key,omitempty"`
+	RefSchema  string `json:"ref_schema,omitempty"`
+	RefTable   string `json:"ref_table,omitempty"`
+	RefColumn  string `json:"ref_column,omitempty"`
 	Identity   string `json:"identity,omitempty"`
 	Comment    string `json:"comment,omitempty"`
 }
