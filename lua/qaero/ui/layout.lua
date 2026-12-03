@@ -320,7 +320,7 @@ function M.compute_geometry(screen_cols, screen_lines, opts)
     local work_x = ox
     local work_w = ow
     if opts.sidebar_visible == true and ow >= 136 then
-      local sb_w = math.max(24, math.min(opts.sidebar_width or 30, math.floor(ow * 0.24)))
+      local sb_w = math.max(24, math.min(opts.sidebar_width or 36, math.floor(ow * 0.28)))
       geom.sidebar = {
         row = inner_y,
         col = ox,
@@ -349,14 +349,15 @@ function M.compute_geometry(screen_cols, screen_lines, opts)
   local right_x = ox
   local right_w = ow
   if show_sidebar then
-    local sb_w = math.max(20, math.min(opts.sidebar_width or 32, math.floor(ow * 0.34)))
+    local sb_w = math.max(24, math.min(opts.sidebar_width or 40, math.floor(ow * 0.48)))
     geom.sidebar = {
-      row = inner_y,
+      row = oy,
       col = ox,
       width = sb_w - 2,
       height = math.max(6, inner_h - 2),
       border = border,
     }
+    geom.sidebar.row = inner_y
     right_x = ox + sb_w + 1
     right_w = ow - sb_w - 1
   end
@@ -894,7 +895,7 @@ local function open_or_update_win(pane, spec, win_opts)
     height = spec.height,
     border = spec.border or theme.border_style(),
     style = "minimal",
-    zindex = 50,
+    zindex = 52,
   }, win_opts or {})
 
   local w = M.get_win(pane)
@@ -927,7 +928,7 @@ local function update_backdrop()
     height = math.max(1, vim.o.lines - 1),
     style = "minimal",
     focusable = false,
-    zindex = 40,
+    zindex = 51,
     noautocmd = true,
   }
   local w = M.get_win("backdrop")
@@ -1081,7 +1082,9 @@ local function layout_docked()
 
   local lname = st.layout
   local zoomed = st.zoomed_pane
-  local sb_w = math.max(22, math.min(((config.options.ui.explorer or {}).width or 32), math.floor(vim.o.columns * 0.34)))
+  local ui_cfg = config.options.ui or {}
+  local pref_sb = st.sidebar_width or (ui_cfg.explorer and ui_cfg.explorer.width) or (ui_cfg.studio and ui_cfg.studio.sidebar_width) or 40
+  local sb_w = math.max(24, math.min(pref_sb, math.floor(vim.o.columns * 0.48)))
 
   if zoomed == "sidebar" then
     ui.wins.sidebar = root_win
@@ -1195,7 +1198,7 @@ function M.relayout()
     sticky_header = ui.sticky_header,
     show_header = show_bars and (ui_cfg.breadcrumbs ~= false),
     show_statusbar = show_bars,
-    sidebar_width = (ui_cfg.explorer and ui_cfg.explorer.width) or studio_cfg.sidebar_width or 32,
+    sidebar_width = st.sidebar_width or (ui_cfg.explorer and ui_cfg.explorer.width) or studio_cfg.sidebar_width or 40,
     editor_ratio = studio_cfg.editor_ratio or 0.46,
     drawer_ratio = studio_cfg.drawer_ratio or 0.34,
     width_ratio = studio_cfg.width or 0.90,
@@ -1203,8 +1206,8 @@ function M.relayout()
     border = theme.border_style(),
   })
 
-  open_or_update_win("header", geom.header, { focusable = false, border = "none", zindex = 51 })
-  open_or_update_win("statusbar", geom.statusbar, { focusable = false, border = "none", zindex = 51 })
+  open_or_update_win("header", geom.header, { focusable = false, border = "none", zindex = 53 })
+  open_or_update_win("statusbar", geom.statusbar, { focusable = false, border = "none", zindex = 53 })
 
   open_or_update_win("sidebar", geom.sidebar, {
     title = ui.chrome.sidebar.title,
@@ -1678,6 +1681,31 @@ function M.toggle_sidebar()
     if not st.sidebar_visible and st.active_pane == "sidebar" then
       M.focus("editor")
     end
+  end
+end
+
+---Resize the Explorer sidebar width interactively (`delta` e.g. +4 or -4 cols).
+---@param delta integer
+---@param screen_cols integer|nil optional override (primarily for tests)
+function M.resize_sidebar(delta, screen_cols)
+  local st = core_state.get()
+  local ui_cfg = config.options.ui or {}
+  local cur = st.sidebar_width or (ui_cfg.explorer and ui_cfg.explorer.width) or (ui_cfg.studio and ui_cfg.studio.sidebar_width) or 40
+  if ui.open and ui.wins.sidebar and vim.api.nvim_win_is_valid(ui.wins.sidebar) then
+    local rendered = vim.api.nvim_win_get_width(ui.wins.sidebar) + (st.presentation == "floating" and 2 or 0)
+    if (delta or 0) < 0 and rendered < cur then
+      cur = rendered
+    end
+  end
+  local cols = screen_cols or vim.o.columns
+  local max_w = math.max(40, math.floor(cols * 0.48))
+  local target = cur + (delta or 0)
+  if (delta or 0) > 0 then
+    max_w = math.max(max_w, cur)
+  end
+  st.sidebar_width = math.max(24, math.min(max_w, target))
+  if ui.open then
+    M.relayout()
   end
 end
 

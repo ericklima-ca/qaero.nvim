@@ -127,7 +127,8 @@ function M.select_native(items, opts, on_choice)
   end
 
   local width = opts.width or math.max(52, math.min(82, math.floor(vim.o.columns * 0.72)))
-  local max_list_h = math.max(6, math.min(20, math.floor(vim.o.lines * 0.58)))
+  local max_list_h = math.max(4, math.min(20, math.floor(vim.o.lines * 0.58)))
+  local list_h = math.max(4, math.min(max_list_h, math.max(#(items or {}), 4)))
 
   local prompt_buf = vim.api.nvim_create_buf(false, true)
   vim.bo[prompt_buf].buftype = "nofile"
@@ -150,19 +151,19 @@ function M.select_native(items, opts, on_choice)
   local selected_idx = 1
   local closed = false
 
-  local total_h = max_list_h + 4
+  local total_h = list_h + 4
   local top_row = math.max(1, math.floor((vim.o.lines - total_h) / 2))
   local left_col = math.max(0, math.floor((vim.o.columns - width) / 2))
 
   local list_win = vim.api.nvim_open_win(list_buf, false, {
     relative = "editor",
     width = width,
-    height = max_list_h,
+    height = list_h,
     row = top_row + 3,
     col = left_col,
     style = "minimal",
     border = theme.border_style(),
-    zindex = 66,
+    zindex = 80,
     footer = ui_comp.format_key_hints({
       { key = "<CR>", label = "Select" },
       { key = "<C-j/k>", label = "Move" },
@@ -182,7 +183,7 @@ function M.select_native(items, opts, on_choice)
     col = left_col,
     style = "minimal",
     border = theme.border_style(),
-    zindex = 67,
+    zindex = 81,
     title = " " .. ui_comp.sanitize_line(opts.title or opts.prompt or "Select") .. " ",
     title_pos = "left",
   })
@@ -295,10 +296,7 @@ function M.select_native(items, opts, on_choice)
       pcall(vim.api.nvim_buf_add_highlight, list_buf, ns_picker, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      pcall(vim.api.nvim_buf_set_extmark, list_buf, ns_picker, vt.line, 0, {
-        virt_text = { { vt.text, vt.hl } },
-        virt_text_pos = "right_align",
-      })
+      ui_comp.set_right_virt_text(list_buf, ns_picker, vt.line, lines[vt.line + 1] or "", vt.text, vt.hl, width, 2)
     end
 
     if vim.api.nvim_win_is_valid(list_win) and selected_idx >= 1 and selected_idx <= #filtered then
@@ -404,7 +402,13 @@ end
 ---@param on_choice fun(item: any|nil)
 function M.select(items, opts, on_choice)
   opts = opts or {}
+  -- When the floating Studio is open, prefer native picker in `auto` mode if Telescope
+  -- would be selected (Telescope hardcodes zindex=50 and would render behind Studio=52).
   local backend = M.resolve_backend(opts.backend)
+  local studio_open = package.loaded["qaero.ui.layout"] and require("qaero.ui.layout").is_open()
+  if studio_open and (opts.backend == nil) and ((config.options.ui and config.options.ui.picker or "auto") == "auto") and backend == "telescope" then
+    return M.select_native(items, opts, on_choice)
+  end
   if backend == "snacks" then
     local ok = pcall(require("qaero.integrations.snacks").select, items, opts, on_choice)
     if ok then

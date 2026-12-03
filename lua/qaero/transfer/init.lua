@@ -220,8 +220,8 @@ function M.export_interactive(format_arg)
       },
     }
 
-    vim.ui.select(scopes, {
-      prompt = string.format("Export (%s):", fmt:upper()),
+    require("qaero.ui.picker").select_native(scopes, {
+      title = string.format("Export (%s)", fmt:upper()),
       format_item = function(item)
         return item.label
       end,
@@ -238,7 +238,7 @@ function M.export_interactive(format_arg)
         return
       end
       local default_name = string.format("qaero_export_%s.%s", os.date("%Y%m%d_%H%M%S"), format_ext(fmt))
-      vim.ui.input({ prompt = "Export file path: ", default = default_name, completion = "file" }, function(path)
+      require("qaero.ui.components").input({ title = "Export file path", default = default_name }, function(path)
         if not path or vim.trim(path) == "" then
           return
         end
@@ -257,8 +257,8 @@ function M.export_interactive(format_arg)
     return
   end
 
-  vim.ui.select({ "csv", "tsv", "json", "markdown" }, {
-    prompt = "Select export format:",
+  require("qaero.ui.picker").select_native({ "csv", "tsv", "json", "markdown" }, {
+    title = "Select Export Format",
   }, function(fmt)
     if fmt then
       pick_scope(fmt)

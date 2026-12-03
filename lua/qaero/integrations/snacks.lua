@@ -23,6 +23,13 @@ function M.select(items, opts, on_choice)
 
   snacks.picker.select(items, {
     prompt = opts.title or opts.prompt or "Qaero",
+    snacks = {
+      layout = { layout = { zindex = 80 } },
+      win = {
+        input = { zindex = 81 },
+        list = { zindex = 80 },
+      },
+    },
     format_item = function(it)
       local cat = fmt_cat(it)
       local lbl = fmt_item(it)

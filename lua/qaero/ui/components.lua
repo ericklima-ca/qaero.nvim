@@ -108,6 +108,40 @@ function M.pad_display(str, width, align)
   return str .. string.rep(" ", diff)
 end
 
+---Place right-aligned virtual text safely without ever overwriting underlying buffer text.
+---Uses `right_align` when the line + virtual text fit inside `win_width` with at least `min_gap`
+---blank cells; otherwise falls back gracefully to `eol` (appended after the line).
+---@param buf integer
+---@param ns integer
+---@param line integer 0-based line number
+---@param line_text string actual line text on `line`
+---@param vt_text string virtual text string to place
+---@param hl string highlight group
+---@param win_width integer available inner window width
+---@param min_gap integer|nil minimum gap between line text and right_align text (default 2)
+function M.set_right_virt_text(buf, ns, line, line_text, vt_text, hl, win_width, min_gap)
+  if not vt_text or vt_text == "" then
+    return
+  end
+  min_gap = min_gap or 2
+  local line_w = M.display_width(line_text or "")
+  local vt_w = M.display_width(vt_text)
+  if (win_width or 0) > 0 and (line_w + min_gap + vt_w <= win_width) then
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns, line, 0, {
+      virt_text = { { vt_text, hl } },
+      virt_text_pos = "right_align",
+    })
+  else
+    local trimmed = vt_text:gsub("^%s+", ""):gsub("%s+$", "")
+    if trimmed ~= "" then
+      pcall(vim.api.nvim_buf_set_extmark, buf, ns, line, 0, {
+        virt_text = { { "  " .. trimmed, hl } },
+        virt_text_pos = "eol",
+      })
+    end
+  end
+end
+
 ---Format a list of `{ key, label }` shortcut hints into a single footer string fitting `max_w`.
 ---@param hints table[] list of strings or { key: string, label: string }
 ---@param max_w integer|nil
@@ -319,7 +353,7 @@ function M.open_info_float(opts)
     col = math.max(0, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = theme.border_style(),
-    zindex = opts.zindex or 65,
+    zindex = opts.zindex or 68,
     title = title_str,
     title_pos = "center",
     footer = opts.footer or " q / <Esc> Close ",
@@ -433,7 +467,7 @@ function M.confirm(opts, cb)
     col = math.max(0, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = theme.border_style(),
-    zindex = 70,
+    zindex = 90,
     title = " " .. M.sanitize_line(opts.title or "Confirm") .. " ",
     title_pos = "center",
     footer = " h/l Switch · <CR> Select · y/n · <Esc> Cancel ",
@@ -493,6 +527,128 @@ function M.confirm(opts, cb)
   map("<CR>", function() finish(selected == 2) end)
 
   render()
+end
+
+---Open a styled, self-contained floating single-line input prompt (guaranteed above Studio, Modals, and external floats).
+---Supports `secret = true` for masked password entry (concealed display, no undo history, wiped before close).
+---@param opts table { title?: string, prompt?: string, default?: string, secret?: boolean, width?: integer, zindex?: integer }
+---@param cb fun(value: string|nil)
+---@return integer, integer
+function M.input(opts, cb)
+  opts = opts or {}
+  local prev_win = vim.api.nvim_get_current_win()
+  local raw_title = opts.title or opts.prompt or "Input"
+  local clean_title = M.sanitize_line(raw_title):gsub(":%s*$", ""):gsub("%s+$", "")
+  if clean_title == "" then
+    clean_title = "Input"
+  end
+
+  local default_val = opts.secret and "" or M.sanitize_line(opts.default or "")
+  local width = opts.width or math.max(46, math.min(72, math.floor(vim.o.columns * 0.68)))
+  width = math.min(math.max(32, vim.o.columns - 4), math.max(width, M.display_width(clean_title) + 6))
+
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].buftype = "nofile"
+  vim.bo[buf].bufhidden = "wipe"
+  vim.bo[buf].swapfile = false
+  vim.bo[buf].undofile = false
+  vim.bo[buf].filetype = "qaero-input"
+  if opts.secret then
+    vim.bo[buf].undolevels = -1
+  end
+  -- Prevent completion plugins (blink.cmp, nvim-cmp, mini.completion) from popping over form/password inputs
+  vim.b[buf].completion = false
+  vim.b[buf].cmp_enabled = false
+  vim.b[buf].mini_completion_disable = true
+
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { default_val })
+
+  local footer = opts.secret and " Masked · <CR> Confirm · <Esc> Cancel " or " <CR> Confirm · <Esc> Cancel "
+  local win = vim.api.nvim_open_win(buf, true, {
+    relative = "editor",
+    width = width,
+    height = 1,
+    row = math.max(1, math.floor((vim.o.lines - 3) / 2) - 1),
+    col = math.max(0, math.floor((vim.o.columns - width) / 2)),
+    style = "minimal",
+    border = theme.border_style(),
+    zindex = opts.zindex or 85,
+    title = " " .. M.truncate_display(clean_title, width - 4) .. " ",
+    title_pos = "left",
+    footer = footer,
+    footer_pos = "right",
+  })
+  vim.wo[win].wrap = false
+  vim.wo[win].number = false
+  vim.wo[win].relativenumber = false
+  vim.wo[win].signcolumn = "no"
+  vim.wo[win].winhighlight = theme.winhighlight(true)
+
+  local ns_inp = vim.api.nvim_create_namespace("qaero_input_prompt")
+  pcall(vim.api.nvim_buf_set_extmark, buf, ns_inp, 0, 0, {
+    virt_text = { { " " .. icons.get("chevron_right") .. " ", "QaeroAccent" } },
+    virt_text_pos = "inline",
+    right_gravity = false,
+  })
+
+  if opts.secret then
+    vim.wo[win].conceallevel = 2
+    vim.wo[win].concealcursor = "nvic"
+    local mask_ch = icons.is_ascii() and "*" or "•"
+    pcall(vim.fn.matchadd, "Conceal", ".", 10, -1, { conceal = mask_ch })
+  end
+
+  local done = false
+  local function finish(confirmed)
+    if done then
+      return
+    end
+    done = true
+    local val = nil
+    if confirmed and vim.api.nvim_buf_is_valid(buf) then
+      local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+      val = table.concat(lines, ""):gsub("[\r\n]", "")
+    end
+    -- Always wipe secret text out of buffer memory before closing
+    if opts.secret and vim.api.nvim_buf_is_valid(buf) then
+      pcall(vim.api.nvim_buf_set_lines, buf, 0, -1, false, { "" })
+    end
+    pcall(vim.cmd, "stopinsert")
+    if vim.api.nvim_win_is_valid(win) then
+      pcall(vim.api.nvim_win_close, win, true)
+    end
+    if prev_win and vim.api.nvim_win_is_valid(prev_win) then
+      pcall(vim.api.nvim_set_current_win, prev_win)
+    end
+    if cb then
+      vim.schedule(function()
+        cb(val)
+      end)
+    end
+  end
+
+  local aug = vim.api.nvim_create_augroup("QaeroInput_" .. buf, { clear = true })
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = aug,
+    pattern = tostring(win),
+    once = true,
+    callback = function()
+      finish(false)
+    end,
+  })
+
+  for _, mode in ipairs({ "i", "n" }) do
+    vim.keymap.set(mode, "<CR>", function() finish(true) end, { buffer = buf, silent = true, nowait = true })
+    vim.keymap.set(mode, "<Esc>", function() finish(false) end, { buffer = buf, silent = true, nowait = true })
+    vim.keymap.set(mode, "<C-c>", function() finish(false) end, { buffer = buf, silent = true, nowait = true })
+  end
+  vim.keymap.set("n", "q", function() finish(false) end, { buffer = buf, silent = true, nowait = true })
+
+  pcall(vim.api.nvim_win_set_cursor, win, { 1, #default_val })
+  if #vim.api.nvim_list_uis() > 0 then
+    pcall(vim.cmd, "startinsert!")
+  end
+  return buf, win
 end
 
 ---Consistent, redacted notification helper.

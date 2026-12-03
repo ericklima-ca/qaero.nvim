@@ -44,6 +44,7 @@ local function initial_state()
     float_mode = studio.mode or "float", -- "float" | "maximized"
     zoomed_pane = nil,
     sidebar_visible = (ui.explorer and ui.explorer.enabled ~= false) ~= false,
+    sidebar_width = (ui.explorer and ui.explorer.width) or studio.sidebar_width or 40,
     drawer_visible = false,
     active_pane = "editor",
 
@@ -371,6 +372,7 @@ function M.export_persisted()
     presentation = state.presentation,
     float_mode = state.float_mode,
     sidebar_visible = state.sidebar_visible,
+    sidebar_width = state.sidebar_width,
     recent_connections = vim.deepcopy(state.recent_connections),
     favorite_connections = favs,
     explorer_expanded = expanded,
@@ -396,6 +398,9 @@ function M.import_persisted(data)
   end
   if type(data.sidebar_visible) == "boolean" then
     state.sidebar_visible = data.sidebar_visible
+  end
+  if type(data.sidebar_width) == "number" and data.sidebar_width >= 24 then
+    state.sidebar_width = data.sidebar_width
   end
   if type(data.recent_connections) == "table" then
     state.recent_connections = {}

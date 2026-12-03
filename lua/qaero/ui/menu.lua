@@ -1,6 +1,7 @@
 -- Styled, keyboard-first interactive menus, contextual action popups, and executable cheat-sheets.
 local config = require("qaero.config")
 local theme = require("qaero.ui.theme")
+local ui_comp = require("qaero.ui.components")
 
 local M = {}
 
@@ -217,10 +218,7 @@ function M.open(opts)
       pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, vt.line, 0, {
-        virt_text = { { "  " .. vt.text, "QaeroHint" } },
-        virt_text_pos = "right_align",
-      })
+      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text .. "  ", "QaeroHint", width, 2)
     end
 
     rebind_hotkeys()
@@ -276,7 +274,7 @@ function M.open(opts)
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = theme.border_style(),
-    zindex = 60,
+    zindex = 65,
     title = " " .. (opts.title or "Qaero") .. " ",
     title_pos = "center",
     footer = " " .. (opts.footer or "<CR> Run  ·  j/k Move  ·  / Filter  ·  q Close") .. " ",
@@ -315,7 +313,7 @@ function M.open(opts)
     move_selection(-1)
   end, "Previous action")
   map("/", function()
-    vim.ui.input({ prompt = "Filter menu: ", default = filter_text }, function(val)
+    ui_comp.input({ title = "Filter menu", default = filter_text }, function(val)
       if val ~= nil then
         filter_text = val
         render()

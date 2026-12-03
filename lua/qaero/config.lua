@@ -25,7 +25,7 @@ M.defaults = {
       height = 0.88,
       backdrop = true,
       backdrop_blend = 35,
-      sidebar_width = 32,
+      sidebar_width = 40,
       editor_ratio = 0.48,
       drawer_ratio = 0.34,
       sticky_header = true,
@@ -33,7 +33,7 @@ M.defaults = {
     },
     explorer = {
       enabled = true,
-      width = 32,
+      width = 40,
       include_system = false,
       show_column_types = true,
       show_keys = true,

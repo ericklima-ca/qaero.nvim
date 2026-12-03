@@ -856,7 +856,7 @@ function M.rename_tab(id, new_title)
     apply(new_title)
     return
   end
-  vim.ui.input({ prompt = "Rename query tab: ", default = tab.title }, function(val)
+  require("qaero.ui.components").input({ title = "Rename query tab", default = tab.title }, function(val)
     if val then
       apply(val)
     end
@@ -898,7 +898,7 @@ function M.toggle_star(id)
   end
 
   local rpc = require("qaero.rpc.client")
-  vim.ui.input({ prompt = "Save query title: ", default = tab.title }, function(title)
+  require("qaero.ui.components").input({ title = "Save query title", default = tab.title }, function(title)
     if not title or vim.trim(title) == "" then
       return
     end

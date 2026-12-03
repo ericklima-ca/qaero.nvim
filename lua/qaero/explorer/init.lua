@@ -72,17 +72,23 @@ end
 
 local function build_sidebar_chrome()
   local w = active_win()
-  local win_w = (w and vim.api.nvim_win_is_valid(w)) and vim.api.nvim_win_get_width(w) or 32
+  local win_w = (w and vim.api.nvim_win_is_valid(w)) and vim.api.nvim_win_get_width(w) or 40
   local sep_ch = icons.get("sep")
 
   local tabs
-  if win_w >= 42 then
+  if win_w >= 44 then
     tabs = {
       { id = "catalog", label = " 1:" .. icons.get("catalog") .. " Catalog " },
       { id = "history", label = " 2:" .. icons.get("history") .. " History " },
       { id = "saved", label = " 3:" .. icons.get("saved") .. " Saved " },
     }
-  elseif win_w >= 28 then
+  elseif win_w >= 36 then
+    tabs = {
+      { id = "catalog", label = "1:" .. icons.get("catalog") .. " Catalog" },
+      { id = "history", label = "2:" .. icons.get("history") .. " History" },
+      { id = "saved", label = "3:" .. icons.get("saved") .. " Saved" },
+    }
+  elseif win_w >= 26 then
     tabs = {
       { id = "catalog", label = "1:" .. icons.get("catalog") .. "Cat" },
       { id = "history", label = "2:" .. icons.get("history") .. "Hist" },
@@ -111,12 +117,14 @@ local function build_sidebar_chrome()
         { key = "?", label = "Help" },
         { key = "A", label = "Actions" },
         { key = "/", label = "Filter" },
+        { key = "</>", label = "Width" },
         { key = "a", label = "Add" },
       }
     or {
       { key = "<CR>", label = "Open" },
       { key = "/", label = "Filter" },
       { key = "f", label = "Star" },
+      { key = "</>", label = "Width" },
       { key = "?", label = "Help" },
     }
   local footer = ui_comp.format_key_hints(hints, win_w - 2)
@@ -165,7 +173,24 @@ local function format_compact_count(n)
   return "~" .. tostring(n)
 end
 
-local function build_catalog_lines()
+local function shorten_constraint_type(t)
+  local up = tostring(t or ""):upper()
+  if up == "PRIMARY KEY" then
+    return "PK"
+  elseif up == "FOREIGN KEY" then
+    return "FK"
+  elseif up == "UNIQUE" then
+    return "UQ"
+  elseif up == "CHECK" then
+    return "CHK"
+  elseif up == "EXCLUDE" then
+    return "EXCL"
+  end
+  return ui_comp.truncate_display(tostring(t or ""), 12)
+end
+
+local function build_catalog_lines(win_w)
+  win_w = win_w or 40
   local lines = {}
   local hls = {}
   local virt_texts = {}
@@ -196,9 +221,16 @@ local function build_catalog_lines()
   end
 
   if state.filter ~= "" then
-    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroStatusWarning")
+    local fline = ui_comp.truncate_display(
+      string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter),
+      math.max(18, win_w - 1)
+    )
+    push(fline, nil, "QaeroStatusWarning")
   else
-    push(string.format(" %s / Filter catalog...  (f fuzzy search)", icons.get("search")), { id = "action:filter", kind = "filter" }, "QaeroHint")
+    local hint_txt = (win_w >= 34)
+        and string.format(" %s / Filter  ·  f Fuzzy find", icons.get("search"))
+      or string.format(" %s / Filter (f find)", icons.get("search"))
+    push(ui_comp.truncate_display(hint_txt, math.max(18, win_w - 1)), { id = "action:filter", kind = "filter" }, "QaeroHint")
   end
   push("", nil, nil)
 
@@ -240,7 +272,7 @@ local function build_catalog_lines()
     if q ~= "" and not node_matches_filter(node, q) then
       return nil
     end
-    local indent = string.rep("  ", depth)
+    local indent = string.rep(" ", depth)
     local exp = state.expanded[node.id] == true or (q ~= "" and state.children[node.id] ~= nil)
     local arrow = " "
     if node.has_children then
@@ -340,13 +372,13 @@ local function build_catalog_lines()
         if extra.nullable == true then
           dt = dt .. "?"
         end
-        right_meta = ui_comp.truncate_display(dt, 18)
+        right_meta = ui_comp.truncate_display(dt, 16)
         right_meta_hl = "QaeroTreeMeta"
       end
     elseif node.kind == "index" or node.kind == "constraint" then
       hl = "QaeroTreeMeta"
       if node.extra and node.extra.type then
-        right_meta = tostring(node.extra.type)
+        right_meta = shorten_constraint_type(node.extra.type)
       end
     end
 
@@ -367,7 +399,7 @@ local function build_catalog_lines()
       local kids = state.children[node.id]
       if kids then
         if #kids == 0 then
-          push(" " .. string.rep("  ", depth + 1) .. "  (empty)", nil, "QaeroMuted", my_lnum)
+          push(" " .. string.rep(" ", depth + 1) .. " (empty)", nil, "QaeroMuted", my_lnum)
         else
           local first = true
           for _, child in ipairs(kids) do
@@ -408,7 +440,8 @@ local function date_group_label(iso_str)
   return day ~= "" and day or "Earlier"
 end
 
-local function build_history_lines(entries, is_saved)
+local function build_history_lines(entries, is_saved, win_w)
+  win_w = win_w or 40
   local lines = {}
   local hls = {}
   local virt_texts = {}
@@ -424,11 +457,11 @@ local function build_history_lines(entries, is_saved)
     end
   end
 
-  local filter_prompt = is_saved and "/ Filter saved queries..." or "/ Search query history..."
+  local filter_prompt = is_saved and "/ Filter saved..." or "/ Search history..."
   if state.filter ~= "" then
-    push(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), nil, "QaeroStatusWarning")
+    push(ui_comp.truncate_display(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), math.max(18, win_w - 1)), nil, "QaeroStatusWarning")
   else
-    push(string.format(" %s %s", icons.get("search"), filter_prompt), { kind = "filter" }, "QaeroHint")
+    push(ui_comp.truncate_display(string.format(" %s %s", icons.get("search"), filter_prompt), math.max(18, win_w - 1)), { kind = "filter" }, "QaeroHint")
   end
   push("", nil, nil)
 
@@ -488,7 +521,7 @@ local function build_history_lines(entries, is_saved)
       label = string.format(" %s %s (%s)", sym, e.title, e.profile_name or "?")
     else
       local tm = (e.created_at or ""):sub(12, 16)
-      label = string.format(" %s %s %s", sym, tm, ui_comp.truncate_display(preview, 36))
+      label = string.format(" %s %s %s", sym, tm, ui_comp.truncate_display(preview, math.max(18, win_w - 11)))
     end
     push(label, { kind = is_saved and "saved_entry" or "history_entry", entry = e }, hl)
   end
@@ -567,15 +600,16 @@ function M.render()
     return
   end
   local win = active_win()
+  local win_w = (win and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_width(win) or 40
   local cursor = win and vim.api.nvim_win_get_cursor(win) or nil
 
   local lines, hls, virt_texts, line_nodes, line_parent, first_child_line
   if state.mode == "history" then
-    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.history_entries, false)
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.history_entries, false, win_w)
   elseif state.mode == "saved" then
-    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.saved_entries, true)
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_history_lines(state.saved_entries, true, win_w)
   else
-    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_catalog_lines()
+    lines, hls, virt_texts, line_nodes, line_parent, first_child_line = build_catalog_lines(win_w)
   end
 
   state.line_nodes = line_nodes
@@ -591,10 +625,7 @@ function M.render()
     pcall(vim.api.nvim_buf_add_highlight, state.buf, ns, h.hl, h.line, h.col_start, h.col_end)
   end
   for _, vt in ipairs(virt_texts or {}) do
-    pcall(vim.api.nvim_buf_set_extmark, state.buf, ns, vt.line, 0, {
-      virt_text = { { vt.text, vt.hl or "QaeroTreeMeta" } },
-      virt_text_pos = "right_align",
-    })
+    ui_comp.set_right_virt_text(state.buf, ns, vt.line, lines[vt.line + 1] or "", vt.text, vt.hl or "QaeroTreeMeta", win_w, 2)
   end
 
   if layout.is_open() then
@@ -612,6 +643,12 @@ end
 
 connections.on_change(function()
   M.render()
+end)
+
+layout.on_relayout(function()
+  if M.is_open() then
+    M.render()
+  end
 end)
 
 local function load_children(node, force_refresh, cb)
@@ -1121,7 +1158,7 @@ local function setup_explorer_keymaps(buf)
   end
 
   local function prompt_filter()
-    vim.ui.input({ prompt = "Filter " .. state.mode .. " (empty clears): ", default = state.filter }, function(val)
+    ui_comp.input({ title = "Filter " .. state.mode .. " (empty clears)", default = state.filter }, function(val)
       if val == nil then
         return
       end
@@ -1339,7 +1376,7 @@ local function setup_explorer_keymaps(buf)
     local node = M.node_at_cursor()
     if (state.mode == "history" or state.mode == "saved") and node and node.entry then
       local e = node.entry
-      vim.ui.input({ prompt = "Saved query title: ", default = e.title or "" }, function(title)
+      ui_comp.input({ title = "Saved query title", default = e.title or "" }, function(title)
         if not title or vim.trim(title) == "" then return end
         rpc.request("history.favorite", {
           id = e.id,
@@ -1464,7 +1501,7 @@ local function setup_explorer_keymaps(buf)
       if node and node.entry then
         local e = node.entry
         if not e.is_favorite then
-          vim.ui.input({ prompt = "Star query title: ", default = e.title or "" }, function(title)
+          ui_comp.input({ title = "Star query title", default = e.title or "" }, function(title)
             if title == nil then return end
             rpc.request("history.favorite", { id = e.id, favorite = true, title = vim.trim(title), tags = "" }, function()
               M.refresh_history()
@@ -1570,6 +1607,27 @@ local function setup_explorer_keymaps(buf)
     require("qaero.core.actions").show_help("explorer", { node = M.node_at_cursor() })
   end
 
+  local function resize_sidebar(delta)
+    if layout.is_open() then
+      layout.resize_sidebar(delta)
+      M.render()
+      pcall(function()
+        require("qaero.editor.tabs").save_session()
+      end)
+    elseif state.split_win and vim.api.nvim_win_is_valid(state.split_win) then
+      local cur = vim.api.nvim_win_get_width(state.split_win)
+      local max_w = math.max(36, math.floor(vim.o.columns * 0.45))
+      local next_w = math.max(24, math.min(max_w, cur + delta))
+      pcall(vim.api.nvim_win_set_width, state.split_win, next_w)
+      core_state.get().sidebar_width = next_w
+      M.render()
+    end
+  end
+
+  map(">", function() resize_sidebar(4) end, "Widen explorer sidebar")
+  map("+", function() resize_sidebar(4) end, "Widen explorer sidebar")
+  map("<", function() resize_sidebar(-4) end, "Narrow explorer sidebar")
+  map("-", function() resize_sidebar(-4) end, "Narrow explorer sidebar")
   map("m", open_context_menu, "Open context action menu")
   map("M", function() require("qaero.connections.manager").open() end, "Open Connections Manager")
   map("?", show_explorer_help, "Show explorer contextual help")
@@ -1632,7 +1690,7 @@ function M.open(focus)
 
   if not state.split_win or not vim.api.nvim_win_is_valid(state.split_win) then
     local prev_win = vim.api.nvim_get_current_win()
-    local width = (config.options.ui.explorer and config.options.ui.explorer.width) or 32
+    local width = core_state.get().sidebar_width or (config.options.ui.explorer and config.options.ui.explorer.width) or 40
     vim.cmd(string.format("topleft vertical %dsplit", width))
     state.split_win = vim.api.nvim_get_current_win()
     vim.api.nvim_win_set_buf(state.split_win, state.buf)

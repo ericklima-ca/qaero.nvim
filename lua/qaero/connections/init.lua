@@ -583,7 +583,7 @@ function M.edit_interactive(profile_name)
     M.add_interactive()
     return
   end
-  vim.ui.select(names, { prompt = "Edit connection profile:" }, function(choice)
+  require("qaero.ui.picker").select_native(names, { title = "Edit Connection Profile" }, function(choice)
     if choice then
       open_for(choice)
     end
@@ -619,8 +619,8 @@ function M.delete_interactive(profile_name)
       choices[#choices + 1] = "Delete profile & OS Keychain secret"
     end
 
-    vim.ui.select(choices, {
-      prompt = string.format("Delete %q (%s)?", name, existing._source or "user"),
+    require("qaero.ui.picker").select_native(choices, {
+      title = string.format("Delete %q (%s)?", name, existing._source or "user"),
     }, function(choice)
       if not choice or choice == "Cancel" then
         return
@@ -660,7 +660,7 @@ function M.delete_interactive(profile_name)
     vim.notify("Qaero: No saved/project/session connections to delete.", vim.log.levels.INFO)
     return
   end
-  vim.ui.select(removable, { prompt = "Delete connection profile:" }, function(choice)
+  require("qaero.ui.picker").select_native(removable, { title = "Delete Connection Profile" }, function(choice)
     if choice then
       delete_target(choice)
     end

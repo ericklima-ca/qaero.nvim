@@ -357,8 +357,13 @@ function M.prompt_trust_project(cb)
     names ~= "" and names or "empty"
   )
 
-  vim.ui.select({ "Trust project profiles", "Skip for now" }, { prompt = prompt }, function(choice)
-    if choice ~= "Trust project profiles" then
+  require("qaero.ui.components").confirm({
+    title = "Trust Project .qaero.json",
+    message = prompt,
+    confirm_label = "Trust project profiles",
+    cancel_label = "Skip for now",
+  }, function(confirmed)
+    if not confirmed then
       if cb then
         cb(false)
       end

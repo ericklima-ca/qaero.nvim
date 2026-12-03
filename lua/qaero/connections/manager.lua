@@ -6,6 +6,8 @@ local connections = require("qaero.connections")
 local store = require("qaero.connections.store")
 local security = require("qaero.security")
 local menu = require("qaero.ui.menu")
+local theme = require("qaero.ui.theme")
+local ui_comp = require("qaero.ui.components")
 
 local M = {}
 
@@ -87,10 +89,9 @@ function M.quick_connect_prompt(bind_buf, cb)
     end
   end
 
-  vim.ui.input({
-    prompt = "Quick-connect URL or SQLite path (postgres://..., sqlite://..., ./app.db, :memory:): ",
+  ui_comp.input({
+    title = "Quick-connect URL or SQLite path (postgres://, sqlite://, ./app.db, :memory:)",
     default = default_url,
-    completion = "file",
   }, function(raw)
     if not raw or vim.trim(raw) == "" then
       return
@@ -262,10 +263,7 @@ function M.open(opts)
       pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, vt.line, 0, {
-        virt_text = { { vt.text, vt.hl or "QaeroHint" } },
-        virt_text_pos = "right_align",
-      })
+      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text, vt.hl or "QaeroHint", width, 2)
     end
 
     if win and vim.api.nvim_win_is_valid(win) then
@@ -517,7 +515,7 @@ function M.open(opts)
     row = math.max(1, math.floor((vim.o.lines - 16) / 2) - 1),
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
-    border = config.options.ui.float_border or "rounded",
+    border = theme.border_style(),
     zindex = 60,
     title = " Qaero Connections ",
     title_pos = "center",
@@ -526,6 +524,7 @@ function M.open(opts)
   })
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
+  vim.wo[win].winhighlight = theme.winhighlight(true)
 
   local map = function(lhs, fn, desc)
     vim.keymap.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })

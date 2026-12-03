@@ -600,6 +600,28 @@ local function ensure_builtin_actions()
       require("qaero.explorer").refresh_cursor()
     end,
   })
+  reg({
+    id = "explorer.widen",
+    title = "Widen explorer sidebar",
+    category = "Explorer",
+    panes = { "explorer" },
+    keymap = ">",
+    execute = function()
+      require("qaero.ui.layout").resize_sidebar(4)
+      require("qaero.explorer").render()
+    end,
+  })
+  reg({
+    id = "explorer.narrow",
+    title = "Narrow explorer sidebar",
+    category = "Explorer",
+    panes = { "explorer" },
+    keymap = "<",
+    execute = function()
+      require("qaero.ui.layout").resize_sidebar(-4)
+      require("qaero.explorer").render()
+    end,
+  })
 
   -- ===== RESULTS =====
   reg({

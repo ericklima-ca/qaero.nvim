@@ -1070,6 +1070,172 @@ test("workspace persistence v2 preserves cursor, layout, favorites & prefs safel
   config.options.engine.data_dir = nil
 end)
 
+-- 22. Regression tests: strict z-index pyramid (>50 above Snacks.explorer), modal native auth picker & masked password input, sidebar width/resize, non-overlapping right_align virtual text
+test("z-index pyramid sits above Snacks.explorer (50), modal uses native picker & masked input, and sidebar never overlaps text", function()
+  local modal = require("qaero.connections.modal")
+  local menu = require("qaero.ui.menu")
+  local ui_comp = require("qaero.ui.components")
+  local layout = require("qaero.ui.layout")
+  local workspace = require("qaero.ui.workspace")
+  local core_state = require("qaero.core.state")
+  local explorer = require("qaero.explorer")
+  local store = require("qaero.connections.store")
+
+  -- 1. Studio backdrop (51), panes (52), and bars (53) sit strictly ABOVE default/Snacks.explorer floats (50)
+  workspace.open()
+  local bd_w = layout.get_win("backdrop")
+  local sb_w = layout.get_win("sidebar")
+  local hdr_w = layout.get_win("header")
+  if bd_w then
+    assert_true((vim.api.nvim_win_get_config(bd_w).zindex or 0) > 50, "studio backdrop zindex > 50 (above Snacks.explorer)")
+  end
+  if sb_w then
+    assert_true((vim.api.nvim_win_get_config(sb_w).zindex or 0) >= 52, "studio pane zindex >= 52 (above backdrop)")
+  end
+  if hdr_w then
+    assert_true((vim.api.nvim_win_get_config(hdr_w).zindex or 0) >= 53, "studio header zindex >= 53 (above panes)")
+  end
+  workspace.close()
+
+  -- 2. Modal opens at zindex 60 (above Studio 53), with zero overlapping right_align hints
+  local mbuf, mwin = modal.open({ on_close = function() end })
+  local mcfg = vim.api.nvim_win_get_config(mwin)
+  assert_true((mcfg.zindex or 0) >= 60, "connection modal zindex (" .. tostring(mcfg.zindex) .. ") must be >= 60 (above Studio)")
+
+  local m_lines = vim.api.nvim_buf_get_lines(mbuf, 0, -1, false)
+  local m_ns = vim.api.nvim_get_namespaces()["qaero_conn_modal"]
+  local m_marks = vim.api.nvim_buf_get_extmarks(mbuf, m_ns, 0, -1, { details = true })
+  for _, mk in ipairs(m_marks) do
+    local d = mk[4] or {}
+    if d.virt_text_pos == "right_align" and d.virt_text and d.virt_text[1] then
+      local ltxt = m_lines[mk[2] + 1] or ""
+      local total_w = ui_comp.display_width(ltxt) + ui_comp.display_width(d.virt_text[1][1])
+      assert_true(total_w <= mcfg.width, "modal right_align hint must not overlap line: " .. ltxt)
+    end
+  end
+
+  -- Trigger <CR> on Password row: MUST NOT call vim.ui.select (prevents fzf-lua warning) and MUST open native picker at zindex >= 80
+  local ui_select_called = false
+  local orig_ui_select = vim.ui.select
+  vim.ui.select = function()
+    ui_select_called = true
+  end
+  local pw_line = nil
+  for i, l in ipairs(m_lines) do
+    if l:find("Password", 1, true) then
+      pw_line = i
+      break
+    end
+  end
+  assert_true(pw_line ~= nil, "modal has Password field")
+  vim.api.nvim_win_set_cursor(mwin, { pw_line, 2 })
+  local wins_before = {}
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    wins_before[w] = true
+  end
+  local maps = vim.api.nvim_buf_get_keymap(mbuf, "n")
+  for _, km in ipairs(maps) do
+    if km.lhs == "<CR>" and type(km.callback) == "function" then
+      km.callback()
+      break
+    end
+  end
+  vim.ui.select = orig_ui_select
+  assert_eq(ui_select_called, false, "Password row must not invoke vim.ui.select (avoids fzf-lua warning)")
+
+  local picker_wins = {}
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if not wins_before[w] then
+      picker_wins[#picker_wins + 1] = w
+      local pcfg = vim.api.nvim_win_get_config(w)
+      assert_true((pcfg.zindex or 0) >= 80, "native auth picker zindex must be >= 80 (strictly above modal=60)")
+    end
+  end
+  assert_true(#picker_wins >= 1, "native auth picker opened")
+  for _, w in ipairs(picker_wins) do
+    pcall(vim.api.nvim_win_close, w, true)
+  end
+  pcall(vim.api.nvim_win_close, mwin, true)
+
+  -- 3. Native masked password input (ui_comp.input) opens at zindex >= 85 (strictly above modal/menu/picker),
+  -- conceals text, preserves special chars like '@', and wipes buffer before close
+  local got_secret = nil
+  local ibuf, iwin = ui_comp.input({ title = "OS Keychain Password", secret = true }, function(v)
+    got_secret = v
+  end)
+  local iz = vim.api.nvim_win_get_config(iwin).zindex
+  assert_true((iz or 0) >= 85, "native floating input zindex (" .. tostring(iz) .. ") must be >= 85 (in front of modals & pickers)")
+  assert_eq(vim.wo[iwin].conceallevel, 2, "secret input enables conceallevel=2")
+  assert_eq(vim.wo[iwin].concealcursor, "nvic", "secret input masks characters in all modes")
+  assert_eq(vim.bo[ibuf].undolevels, -1, "secret input disables undo history")
+  vim.api.nvim_buf_set_lines(ibuf, 0, -1, false, { "p@ss#word!42" })
+  for _, km in ipairs(vim.api.nvim_buf_get_keymap(ibuf, "n")) do
+    if km.lhs == "<CR>" and type(km.callback) == "function" then
+      km.callback()
+      break
+    end
+  end
+  vim.wait(100, function() return got_secret ~= nil end)
+  assert_eq(got_secret, "p@ss#word!42", "secret input delivers exact password including '@' to callback")
+
+  -- 4. Menu opens at zindex 65 (strictly above modal=60 and strictly below input=85)
+  local _, menu_win = menu.open_actions("Test", { { key = "a", label = "Action" } })
+  local menu_z = vim.api.nvim_win_get_config(menu_win).zindex
+  assert_true(menu_z > 60 and menu_z < 80, "menu zindex (" .. tostring(menu_z) .. ") is between modal(60) and picker/input(80+)")
+  pcall(vim.api.nvim_win_close, menu_win, true)
+
+  -- 5. Default sidebar width is widened to 40 and interactive resize updates persisted logical state
+  core_state._reset_for_test()
+  local g160 = layout.compute_geometry(160, 48, { layout = "studio", sidebar_visible = true })
+  assert_true(g160.sidebar.width >= 38, "default sidebar inner width >= 38 on 160-col screen (got " .. tostring(g160.sidebar.width) .. ")")
+  local before_w = core_state.get().sidebar_width
+  assert_eq(before_w, 40, "default logical sidebar_width is 40")
+  layout.resize_sidebar(8, 160)
+  assert_eq(core_state.get().sidebar_width, 48, "resize_sidebar(+8) widens logical sidebar_width on 160-col screen")
+  local g160_wide = layout.compute_geometry(160, 48, { layout = "studio", sidebar_visible = true, sidebar_width = 48 })
+  assert_eq(g160_wide.sidebar.width, 46, "widened sidebar geometry honors sidebar_width=48 (inner 46)")
+  local exported = core_state.export_persisted()
+  assert_eq(exported.sidebar_width, 48, "sidebar_width exported for persistence")
+  layout.resize_sidebar(-12, 160)
+  assert_eq(core_state.get().sidebar_width, 36, "resize_sidebar(-12) narrows logical sidebar_width")
+
+  -- 6. set_right_virt_text switches cleanly to `eol` instead of overwriting text when window is narrow
+  local tbuf = vim.api.nvim_create_buf(false, true)
+  vim.api.nvim_buf_set_lines(tbuf, 0, -1, false, { " short", "       very_long_column_name_here" })
+  local tns = vim.api.nvim_create_namespace("qaero_test_rvt")
+  ui_comp.set_right_virt_text(tbuf, tns, 0, " short", "TEXT ", "QaeroTreeMeta", 30, 2)
+  ui_comp.set_right_virt_text(tbuf, tns, 1, "       very_long_column_name_here", "INTEGER? ", "QaeroTreeMeta", 30, 2)
+  local marks = vim.api.nvim_buf_get_extmarks(tbuf, tns, 0, -1, { details = true })
+  assert_eq(marks[1][4].virt_text_pos, "right_align", "short line uses right_align")
+  assert_eq(marks[2][4].virt_text_pos, "eol", "tight line falls back to eol without overwriting text")
+  vim.api.nvim_buf_delete(tbuf, { force = true })
+
+  -- 7. Explorer compact indentation + shortened constraint badge (`PRIMARY KEY` -> `PK`)
+  local est = explorer._get_state_for_test()
+  store.register_ephemeral("pg_test", { driver = "sqlite", path = ":memory:" })
+  est.expanded["conn:pg_test"] = true
+  est.children["conn:pg_test"] = {
+    { id = "col_1", kind = "column", profile = "pg_test", name = "created_at", extra = { data_type = "TEXT", nullable = false } },
+    { id = "con_1", kind = "constraint", profile = "pg_test", name = "audit_log_pkey", extra = { type = "PRIMARY KEY" } },
+  }
+  local ebuf = explorer.ensure_buffer()
+  explorer.render()
+  local e_ns = vim.api.nvim_get_namespaces()["qaero_explorer"]
+  local e_marks = vim.api.nvim_buf_get_extmarks(ebuf, e_ns, 0, -1, { details = true })
+  local saw_pk_short = false
+  for _, mk in ipairs(e_marks) do
+    local d = mk[4] or {}
+    if d.virt_text and d.virt_text[1] and d.virt_text[1][1]:find("PK", 1, true) then
+      saw_pk_short = true
+    end
+  end
+  assert_eq(saw_pk_short, true, "Explorer shortens PRIMARY KEY constraint badge to PK")
+  est.expanded["conn:pg_test"] = nil
+  est.children["conn:pg_test"] = nil
+  store.remove_ephemeral("pg_test")
+  core_state._reset_for_test()
+end)
+
 io.write(string.format("\nLua unit tests finished: %d passed, %d failed\n", passed, failed))
 if failed > 0 then
   vim.cmd("cquit 1")

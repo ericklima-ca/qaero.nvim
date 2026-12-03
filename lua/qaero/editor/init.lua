@@ -239,8 +239,8 @@ local function ensure_buffer_session(buf, cb)
         options[#options + 1] = { label = "Choose / connect another profile...", pick = true }
         options[#options + 1] = { label = "Cancel", cancel = true }
 
-        vim.ui.select(options, {
-          prompt = string.format("Could not reconnect %q. Switch this tab's database?", prof),
+        require("qaero.ui.picker").select_native(options, {
+          title = string.format("Could not reconnect %q — Switch database?", prof),
           format_item = function(item)
             return item.label
           end,
@@ -309,8 +309,14 @@ local function maybe_confirm_execution(sql, profile_name, summary, opts, proceed
     ro_note
   )
 
-  vim.ui.select({ "Cancel", "Execute" }, { prompt = prompt }, function(choice)
-    if choice == "Execute" then
+  require("qaero.ui.components").confirm({
+    title = is_prod and "Confirm Production Mutation" or "Confirm Mutating Query",
+    message = prompt,
+    confirm_label = "Execute",
+    cancel_label = "Cancel",
+    danger = is_prod,
+  }, function(confirmed)
+    if confirmed then
       proceed()
     end
   end)
@@ -560,13 +566,14 @@ function M.explain(cmd_args)
       end
 
       if analyze and not is_sqlite then
-        vim.ui.select({ "Cancel", "Run EXPLAIN ANALYZE" }, {
-          prompt = string.format(
-            "⚠ EXPLAIN ANALYZE actually EXECUTES the statement on %s! Proceed?",
-            profile_name
-          ),
-        }, function(choice)
-          if choice == "Run EXPLAIN ANALYZE" then
+        require("qaero.ui.components").confirm({
+          title = "Confirm EXPLAIN ANALYZE",
+          message = string.format("EXPLAIN ANALYZE executes the statement on %s!", profile_name),
+          confirm_label = "Run EXPLAIN ANALYZE",
+          cancel_label = "Cancel",
+          danger = true,
+        }, function(confirmed)
+          if confirmed then
             do_it()
           end
         end)

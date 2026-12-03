@@ -323,10 +323,7 @@ function M.open(opts)
       pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, vt.line, 0, {
-        virt_text = { { vt.text, vt.hl or "QaeroHint" } },
-        virt_text_pos = "right_align",
-      })
+      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text, vt.hl or "QaeroHint", width, 2)
     end
 
     if win and vim.api.nvim_win_is_valid(win) then

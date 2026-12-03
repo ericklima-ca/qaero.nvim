@@ -1601,8 +1601,8 @@ end
 function M.prompt_filter()
   local rs = M.current_result_set()
   if not rs then return end
-  vim.ui.input({
-    prompt = "Local Filter (e.g. tier = pro AND total > 200, or text; empty clears): ",
+  ui_comp.input({
+    title = "Local Filter (e.g. tier = pro AND total > 200, or text; empty clears)",
     default = rs.filter_text or "",
   }, function(val)
     if val == nil then return end

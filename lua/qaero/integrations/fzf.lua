@@ -31,6 +31,7 @@ function M.select(items, opts, on_choice)
 
   fzf.fzf_exec(display_lines, {
     prompt = (opts.title or opts.prompt or "Qaero") .. "> ",
+    winopts = { zindex = 80 },
     fzf_opts = { ["--delimiter"] = "\t", ["--with-nth"] = "2.." },
     actions = {
       ["default"] = function(selected)

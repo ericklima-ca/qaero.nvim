@@ -121,7 +121,7 @@ function M.dispatch(action, args)
         vim.notify("Qaero: No active connections.", vim.log.levels.INFO)
         return
       end
-      vim.ui.select(active, { prompt = "Disconnect profile:" }, function(choice)
+      require("qaero.ui.picker").select_native(active, { title = "Disconnect Profile" }, function(choice)
         if choice then
           connections.disconnect(choice)
         end
@@ -137,7 +137,7 @@ function M.dispatch(action, args)
         vim.notify("Qaero: No connections configured.", vim.log.levels.WARN)
         return
       end
-      vim.ui.select(names, { prompt = "Test connection profile:" }, function(choice)
+      require("qaero.ui.picker").select_native(names, { title = "Test Connection Profile" }, function(choice)
         if choice then
           connections.test(choice)
         end

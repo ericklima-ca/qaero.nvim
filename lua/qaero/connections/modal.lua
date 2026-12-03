@@ -12,6 +12,9 @@ local config = require("qaero.config")
 local rpc = require("qaero.rpc.client")
 local security = require("qaero.security")
 local store = require("qaero.connections.store")
+local theme = require("qaero.ui.theme")
+local ui_comp = require("qaero.ui.components")
+local picker = require("qaero.ui.picker")
 
 local M = {}
 
@@ -79,11 +82,11 @@ local function describe_secret(auth_mode, form)
   if auth_mode == "keychain" then
     local acct = (form.keychain_account and form.keychain_account ~= "") and form.keychain_account or form.name
     if form.pending_secret and form.pending_secret ~= "" then
-      return string.format("OS Keychain (%s · ready to save ●)", acct ~= "" and acct or "<name>")
+      return string.format("OS Keychain (%s · ready ●)", acct ~= "" and acct or "<name>")
     elseif form.has_existing_keychain then
       return string.format("OS Keychain (%s · stored ●)", acct ~= "" and acct or "<name>")
     end
-    return string.format("OS Keychain (%s · <CR> to enter secret)", acct ~= "" and acct or "<name>")
+    return string.format("OS Keychain (%s · <CR> set)", acct ~= "" and acct or "<name>")
   elseif auth_mode == "env" then
     return string.format("Env var ($%s)", form.env_var ~= "" and form.env_var or "<unset>")
   elseif auth_mode == "dotenv" then
@@ -387,7 +390,7 @@ function M.open(opts)
     return conn_fields, sec_fields
   end
 
-  local width = math.min(math.floor(vim.o.columns * 0.84), 76)
+  local width = math.min(math.floor(vim.o.columns * 0.88), 84)
 
   local function render()
     if not vim.api.nvim_buf_is_valid(buf) then
@@ -423,20 +426,28 @@ function M.open(opts)
 
     local function push_action_row(key, hotkey_str, label, hint, hl)
       local lnum = #lines
-      local text = one_line(string.format("    [%s] %s", hotkey_str, label))
+      local hint_str = (hint and hint ~= "") and one_line(hint) or ""
+      local prefix = string.format("    [%s] ", hotkey_str)
+      local hint_w = (hint_str ~= "") and (ui_comp.display_width(hint_str) + 4) or 2
+      local max_lbl_w = math.max(16, width - ui_comp.display_width(prefix) - hint_w)
+      local clean_lbl = ui_comp.truncate_display(one_line(label), max_lbl_w)
+      local text = prefix .. clean_lbl
       lines[#lines + 1] = text
       row_meta[#lines] = { key = key, kind = "action", hint = hint }
       nav_lines[#nav_lines + 1] = #lines
       hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 4 + #hotkey_str + 2, hl = "QaeroKeycap" }
       hls[#hls + 1] = { line = lnum, col_start = 4 + #hotkey_str + 3, col_end = #text, hl = hl or "QaeroButton" }
-      if hint and hint ~= "" then
-        virt_texts[#virt_texts + 1] = { line = lnum, text = one_line(hint) }
+      if hint_str ~= "" then
+        virt_texts[#virt_texts + 1] = { line = lnum, text = hint_str }
       end
     end
 
     local function push_field_row(item)
       local lnum = #lines
-      local val_str = one_line(item.value)
+      local hint_str = (item.hint and item.hint ~= "") and one_line(item.hint) or ""
+      local hint_w = (hint_str ~= "") and (ui_comp.display_width(hint_str) + 4) or 2
+      local max_val_w = math.max(16, width - 20 - hint_w)
+      local val_str = ui_comp.truncate_display(one_line(item.value), max_val_w)
       local text = one_line(string.format("    %-14s  %s", item.label, val_str))
       lines[#lines + 1] = text
       row_meta[#lines] = { key = item.key, kind = item.kind, hint = item.hint }
@@ -454,8 +465,8 @@ function M.open(opts)
         hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = #text, hl = "QaeroConnected" }
       end
 
-      if item.hint and item.hint ~= "" then
-        virt_texts[#virt_texts + 1] = { line = lnum, text = item.hint }
+      if hint_str ~= "" then
+        virt_texts[#virt_texts + 1] = { line = lnum, text = hint_str }
       end
     end
 
@@ -514,10 +525,7 @@ function M.open(opts)
       pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, vt.line, 0, {
-        virt_text = { { vt.text .. "  ", "QaeroHint" } },
-        virt_text_pos = "right_align",
-      })
+      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text .. "  ", "QaeroHint", width, 2)
     end
 
     if win and vim.api.nvim_win_is_valid(win) then
@@ -614,9 +622,8 @@ function M.open(opts)
       parse_and_apply_url(url)
       return
     end
-    vim.ui.input({
-      prompt = "Paste URL or SQLite path (postgres://..., sqlite://..., ./app.db, :memory:): ",
-      completion = "file",
+    ui_comp.input({
+      title = "Paste URL or SQLite path (postgres://, sqlite://, ./app.db, :memory:)",
     }, function(raw)
       if not raw or vim.trim(raw) == "" then
         return
@@ -646,8 +653,9 @@ function M.open(opts)
         return
       end
 
-      vim.ui.select(cands, {
-        prompt = "Import database variable from .env (saves safe reference only):",
+      picker.select_native(cands, {
+        title = "Import from .env (saves safe reference only)",
+        width = math.min(math.max(width, 64), math.floor(vim.o.columns * 0.86)),
         format_item = function(c)
           local drv_tag = (c.driver and c.driver ~= "") and ("[" .. c.driver .. "] ") or ""
           return string.format("%s%s :: %s  —  %s", drv_tag, c.file, c.key ~= "" and c.key or "(PG*)", c.preview or "")
@@ -711,7 +719,8 @@ function M.open(opts)
 
     rpc.request("connection.test", { profile = payload }, function(err, res)
       if err then
-        form.status_line = "✖ " .. security.redact(err.message or "Connection failed")
+        local info = require("qaero.connections").classify_error(err.message)
+        form.status_line = string.format("✖ [%s] %s\n  Hint: %s", info.category, info.message, info.hint)
         form.status_hl = "QaeroError"
       else
         local sum = res.summary or {}
@@ -803,8 +812,9 @@ function M.open(opts)
       choices[#choices + 1] = { id = "none", label = "No password (trust / peer auth)" }
     end
 
-    vim.ui.select(choices, {
-      prompt = form.mode == "url" and "Select URL secret source:" or "Select password source:",
+    picker.select_native(choices, {
+      title = form.mode == "url" and "Select URL Secret Source" or "Select Password Source",
+      width = math.min(width, 72),
       format_item = function(c)
         return c.label
       end,
@@ -815,30 +825,34 @@ function M.open(opts)
       form.auth_mode = chosen.id
       if chosen.id == "keychain" then
         local label = form.mode == "url" and "connection URL" or "password"
-        local sec = vim.fn.inputsecret(string.format("Enter %s for OS Keychain (empty keeps existing): ", label))
-        if sec and sec ~= "" then
-          form.pending_secret = sec
-        end
-        if form.keychain_account == "" and form.name ~= "" then
-          form.keychain_account = form.name
-        end
-        render()
+        ui_comp.input({
+          title = string.format("Enter %s for OS Keychain (empty keeps existing)", label),
+          secret = true,
+        }, function(sec)
+          if sec and sec ~= "" then
+            form.pending_secret = sec
+          end
+          if form.keychain_account == "" and form.name ~= "" then
+            form.keychain_account = form.name
+          end
+          render()
+        end)
       elseif chosen.id == "env" then
         local default_var = form.env_var ~= "" and form.env_var or (form.mode == "url" and "DATABASE_URL" or "PGPASSWORD")
-        vim.ui.input({ prompt = "Environment variable name: ", default = default_var }, function(val)
+        ui_comp.input({ title = "Environment variable name", default = default_var }, function(val)
           if val and vim.trim(val) ~= "" then
             form.env_var = vim.trim(val)
           end
           render()
         end)
       elseif chosen.id == "dotenv" then
-        vim.ui.input({ prompt = ".env file path (relative to project): ", default = form.dotenv_file }, function(fpath)
+        ui_comp.input({ title = ".env file path (relative to project)", default = form.dotenv_file }, function(fpath)
           if not fpath or vim.trim(fpath) == "" then
             render()
             return
           end
           form.dotenv_file = vim.trim(fpath)
-          vim.ui.input({ prompt = "Key name in " .. form.dotenv_file .. ": ", default = form.dotenv_key }, function(k)
+          ui_comp.input({ title = "Key name in " .. form.dotenv_file, default = form.dotenv_key }, function(k)
             if k and vim.trim(k) ~= "" then
               form.dotenv_key = vim.trim(k)
             end
@@ -862,7 +876,7 @@ function M.open(opts)
     elseif key == "action_save" then
       save_profile()
     elseif key == "name" then
-      vim.ui.input({ prompt = "Profile name: ", default = form.name }, function(v)
+      ui_comp.input({ title = "Profile name", default = form.name }, function(v)
         if v ~= nil then
           form.name = vim.trim(v)
           if form.keychain_account == "" or form.keychain_account == form.original_name then
@@ -876,7 +890,7 @@ function M.open(opts)
       form.driver = cycle_list(DRIVERS, form.driver, delta)
       render()
     elseif key == "path" then
-      vim.ui.input({ prompt = "SQLite file path (or :memory:): ", default = form.path, completion = "file" }, function(v)
+      ui_comp.input({ title = "SQLite file path (or :memory:)", default = form.path }, function(v)
         if v ~= nil then
           form.path = vim.trim(v)
           render()
@@ -890,7 +904,7 @@ function M.open(opts)
       end
       render()
     elseif key == "host" then
-      vim.ui.input({ prompt = "Host: ", default = form.host }, function(v)
+      ui_comp.input({ title = "Host", default = form.host }, function(v)
         if v ~= nil then
           form.host = vim.trim(v)
           render()
@@ -898,7 +912,7 @@ function M.open(opts)
         end
       end)
     elseif key == "port" then
-      vim.ui.input({ prompt = "Port: ", default = form.port }, function(v)
+      ui_comp.input({ title = "Port", default = form.port }, function(v)
         if v ~= nil and tonumber(v) then
           form.port = tostring(tonumber(v))
           render()
@@ -906,7 +920,7 @@ function M.open(opts)
         end
       end)
     elseif key == "database" then
-      vim.ui.input({ prompt = "Database: ", default = form.database }, function(v)
+      ui_comp.input({ title = "Database", default = form.database }, function(v)
         if v ~= nil then
           form.database = vim.trim(v)
           render()
@@ -914,7 +928,7 @@ function M.open(opts)
         end
       end)
     elseif key == "user" then
-      vim.ui.input({ prompt = "User: ", default = form.user }, function(v)
+      ui_comp.input({ title = "User", default = form.user }, function(v)
         if v ~= nil then
           form.user = vim.trim(v)
           render()
@@ -927,7 +941,7 @@ function M.open(opts)
       form.tls_mode = cycle_list(TLS_MODES, form.tls_mode, delta)
       render()
     elseif key == "ca_cert" then
-      vim.ui.input({ prompt = "CA Cert PEM path (empty for system roots): ", default = form.ca_cert, completion = "file" }, function(v)
+      ui_comp.input({ title = "CA Cert PEM path (empty for system roots)", default = form.ca_cert }, function(v)
         if v ~= nil then
           form.ca_cert = vim.trim(v)
           render()
@@ -984,7 +998,7 @@ function M.open(opts)
     row = math.max(1, math.floor((vim.o.lines - init_h) / 2) - 1),
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
-    border = config.options.ui.float_border or "rounded",
+    border = theme.border_style(),
     zindex = 60,
     title = title,
     title_pos = "center",
@@ -993,6 +1007,7 @@ function M.open(opts)
   })
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
+  vim.wo[win].winhighlight = theme.winhighlight(true)
 
   local map = function(lhs, fn, desc)
     vim.keymap.set("n", lhs, fn, { buffer = buf, silent = true, nowait = true, desc = desc })

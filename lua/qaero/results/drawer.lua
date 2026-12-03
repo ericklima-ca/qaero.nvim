@@ -464,7 +464,7 @@ end
 
 ---Filter fields inside the Record Inspector by name or value.
 function M.search_fields()
-  vim.ui.input({ prompt = "Search fields (empty clears): ", default = state.filter }, function(val)
+  ui_comp.input({ title = "Search fields (empty clears)", default = state.filter }, function(val)
     if val == nil then
       return
     end
