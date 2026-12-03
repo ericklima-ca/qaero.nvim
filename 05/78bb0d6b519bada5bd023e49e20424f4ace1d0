@@ -1,0 +1,63 @@
+engine/internal/app/integration_test.go
+  s_43ecc2d53213e9::t_e9bf86adf930f1 1-482
+engine/internal/app/profiles.go
+  s_5e5d12650e1a50::t_14105ccade95d2 1-263
+engine/internal/auth/keychain.go
+  s_5e5d12650e1a50::t_f8e5e26275534e 1-221
+engine/internal/auth/keychain_other.go
+  s_5e5d12650e1a50::t_62ea5f0486b6d5 1-22
+engine/internal/auth/keychain_test.go
+  s_5e5d12650e1a50::t_16380d6746a778 1-37
+engine/internal/auth/keychain_windows.go
+  s_5e5d12650e1a50::t_b50d773997b975 1-158
+engine/internal/history/store_test.go
+  s_43ecc2d53213e9::t_2090f251ad750c 1-95
+engine/internal/metadata/cache_test.go
+  s_43ecc2d53213e9::t_610f78e8caf0e0 1-38
+engine/internal/profiles/profile.go
+  s_5e5d12650e1a50::t_e40a62617843f1 1-638
+engine/internal/profiles/profile_test.go
+  s_5e5d12650e1a50::t_ac72752ddba874 1-167
+engine/internal/profiles/store_test.go
+  s_5e5d12650e1a50::t_ff22e637784b91 1-168
+engine/internal/profiles/urlparse.go
+  s_5e5d12650e1a50::t_c48b1d500ca730 1-358
+engine/internal/query/manager_test.go
+  s_43ecc2d53213e9::t_3b5e3a38a362c8 1-145
+engine/internal/rpc/server.go
+  s_43ecc2d53213e9::t_81abd0937701c0 1-260
+engine/internal/rpc/server_test.go
+  s_43ecc2d53213e9::t_de936b9fda63d3 1-149
+engine/internal/security/security_test.go
+  s_43ecc2d53213e9::t_65780f7a5cc710 1-95
+engine/internal/transfer/export.go
+  s_43ecc2d53213e9::t_0248acf729e095 1-632
+engine/internal/transfer/export_test.go
+  s_43ecc2d53213e9::t_2b0419de5189ea 1-182
+engine/internal/values/cell_test.go
+  s_43ecc2d53213e9::t_dd3d998aff5933 1-75
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "0578bb0d6b519bada5bd023e49e20424f4ace1d0",
+  "prompts": {},
+  "sessions": {
+    "s_43ecc2d53213e9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1d129-64a4-7f20-abe7-3dc71978166f",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    },
+    "s_5e5d12650e1a50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c196a00e-c1f5-47cd-b5b3-967e6994a1c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
