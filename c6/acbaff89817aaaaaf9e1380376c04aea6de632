@@ -1,0 +1,73 @@
+lua/qaero/explorer/init.lua
+  h_e33e178e7fff6d 75,79,85-91,120,127,176-193,224-228,230-233,275,375,381,402,443-444,460,462,464,524,603,608,610,612,628,648-653,1610-1630,1693
+  s_5e5d12650e1a50::t_b51d743fb55aea 1161,1379,1504
+lua/qaero/ui/components.lua
+  h_e33e178e7fff6d 111-144,356,470,652-653
+  h_e33e178e7fff6d 532-651
+lua/qaero/commands.lua
+  s_5e5d12650e1a50::t_cfb5afa5b3c851 124,140
+lua/qaero/ui/layout.lua
+  h_e33e178e7fff6d 323,352,354,360,898,931,1085-1087,1201,1209-1210,1687-1711
+lua/qaero/results/init.lua
+  h_e33e178e7fff6d 1604-1605
+lua/qaero/ui/menu.lua
+  h_e33e178e7fff6d 4,221,277
+  h_e33e178e7fff6d 316
+lua/qaero/editor/tabs.lua
+  s_5e5d12650e1a50::t_31494ad5a6ce28 859,901
+lua/qaero/connections/store.lua
+  s_5e5d12650e1a50::t_18ffad7e3f71f9 360-366
+lua/qaero/config.lua
+  h_e33e178e7fff6d 28,36
+lua/qaero/core/actions.lua
+  h_e33e178e7fff6d 603-624
+lua/qaero/connections/init.lua
+  s_5e5d12650e1a50::t_e20c7f0797fd0e 586,622-623,663
+lua/qaero/connections/modal.lua
+  h_e33e178e7fff6d 15-17,393,429-434,440-441,447-450,468-469,528,656-658,722-723,815-817,1001,1010
+  s_5e5d12650e1a50::t_43de3eab9e4a37 85,89,625-626,828-839,842,849,855,879,893,907,915,923,931,944
+lua/qaero/connections/manager.lua
+  h_e33e178e7fff6d 9-10,266,518,527
+  h_e33e178e7fff6d 92-93
+tests/lua/run.lua
+  h_e33e178e7fff6d 1073-1078,1080-1082,1098-1158,1180-1238
+  h_e33e178e7fff6d 1079,1083-1097,1159-1179
+lua/qaero/results/drawer.lua
+  h_e33e178e7fff6d 467
+lua/qaero/ui/picker.lua
+  h_e33e178e7fff6d 130-131,154,161,166,186,299
+  h_e33e178e7fff6d 405-406,408-411
+lua/qaero/connections/dashboard.lua
+  h_e33e178e7fff6d 326
+lua/qaero/core/state.lua
+  h_e33e178e7fff6d 47,375,402-404
+lua/qaero/editor/init.lua
+  h_e33e178e7fff6d 242-243,312-319,569-576
+lua/qaero/integrations/fzf.lua
+  h_e33e178e7fff6d 34
+lua/qaero/integrations/snacks.lua
+  h_e33e178e7fff6d 26-32
+lua/qaero/transfer/init.lua
+  h_e33e178e7fff6d 223-224,241,260-261
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c6acbaff89817aaaaaf9e1380376c04aea6de632",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  },
+  "sessions": {
+    "s_5e5d12650e1a50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c196a00e-c1f5-47cd-b5b3-967e6994a1c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
