@@ -1,0 +1,36 @@
+lua/qaero/config.lua
+  h_e33e178e7fff6d 28,36
+lua/qaero/connections/dashboard.lua
+  h_e33e178e7fff6d 326,411
+lua/qaero/connections/manager.lua
+  h_e33e178e7fff6d 9-10,267,519-520,528
+lua/qaero/connections/modal.lua
+  h_e33e178e7fff6d 15-17,393,429-434,440-441,447-450,468-469,528,657-659,723-724,816-818,998-999,1007
+lua/qaero/core/actions.lua
+  h_e33e178e7fff6d 603-624
+lua/qaero/core/state.lua
+  h_e33e178e7fff6d 47,375,402-404
+lua/qaero/explorer/init.lua
+  h_e33e178e7fff6d 75,79,85-91,120,127,176-193,224-228,230-233,275,375,381,402,443-444,460,462,464,524,603,608,610,612,628,648-653,1610-1630,1693
+lua/qaero/ui/components.lua
+  h_e33e178e7fff6d 111-144,356,470
+lua/qaero/ui/layout.lua
+  h_e33e178e7fff6d 323,352,354,360,898,931,1085-1087,1201,1209-1210,1687-1711
+lua/qaero/ui/menu.lua
+  h_e33e178e7fff6d 4,221,277
+lua/qaero/ui/picker.lua
+  h_e33e178e7fff6d 130-131,154,161,166,186,299
+tests/lua/run.lua
+  h_e33e178e7fff6d 1073-1204
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7db50fea5496aaff32d9177a764723ee4cba4094",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
