@@ -1,0 +1,18 @@
+tests/bench/run.lua
+  h_e33e178e7fff6d 2-4,18,22-41,44,50-59,61,63-143,145-166,168-185,188-199,203,205,207-222,225-244,248-249
+tests/e2e/sqlite_run.lua
+  h_e33e178e7fff6d 268-356
+tests/lua/run.lua
+  h_e33e178e7fff6d 694-1072
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "628cfb1645b33c5d5f3ebc8c95da9b08b71344c8",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
