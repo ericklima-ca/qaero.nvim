@@ -1,0 +1,35 @@
+lua/qaero/build.lua
+  s_5e5d12650e1a50::t_bc01c6ba1622ff 1-60
+lua/qaero/commands.lua
+  s_5e5d12650e1a50::t_cfb5afa5b3c851 1-153
+lua/qaero/config.lua
+  s_5e5d12650e1a50::t_3fe1ebefbafc65 1-204
+lua/qaero/connections/init.lua
+  s_5e5d12650e1a50::t_e20c7f0797fd0e 1-614
+lua/qaero/connections/modal.lua
+  s_5e5d12650e1a50::t_43de3eab9e4a37 1-1056
+lua/qaero/connections/store.lua
+  s_5e5d12650e1a50::t_18ffad7e3f71f9 1-407
+lua/qaero/editor/tabs.lua
+  s_5e5d12650e1a50::t_31494ad5a6ce28 1-707
+lua/qaero/explorer/init.lua
+  s_5e5d12650e1a50::t_b51d743fb55aea 1-1579
+plugin/qaero.lua
+  s_5e5d12650e1a50::t_6708cc0fc7c626 1-110
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.5",
+  "base_commit_sha": "7484f43c47e2c84d95fdd2154ddd9e126efe92d6",
+  "prompts": {},
+  "sessions": {
+    "s_5e5d12650e1a50": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "c196a00e-c1f5-47cd-b5b3-967e6994a1c5",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
