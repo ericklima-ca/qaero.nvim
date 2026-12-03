@@ -9,8 +9,16 @@ M.defaults = {
     log_level = "warn",
   },
   ui = {
-    layout = "horizontal", -- "horizontal" | "vertical" (used in non-studio split mode)
-    icons = "nerd", -- "nerd" | "ascii"
+    layout = "studio", -- "studio" | "editor" | "data" | "side_by_side" | "compare" (legacy "horizontal"|"vertical" supported)
+    presentation = "floating", -- "floating" | "docked"
+    theme = "auto",
+    border = "rounded",
+    icons = "nerd", -- true | false | "nerd" | "ascii"
+    breadcrumbs = true,
+    contextual_help = true,
+    statusbar = true,
+    picker = "auto", -- "auto" | "native" | "snacks" | "telescope" | "fzf"
+    dashboard = true, -- show compact Connection Dashboard when opening Studio with no active connection
     studio = {
       mode = "float", -- "float" | "maximized"
       width = 0.90,
@@ -25,12 +33,26 @@ M.defaults = {
     },
     explorer = {
       enabled = true,
-      width = 34,
+      width = 32,
       include_system = false,
+      show_column_types = true,
+      show_keys = true,
+      show_row_counts = false,
     },
     results = {
       height = 16,
       width = 64,
+      sticky_header = true,
+      alternating_rows = true,
+      semantic_highlighting = true,
+      highlight_cursor_row = true,
+      highlight_cursor_cell = true,
+      show_row_numbers = true,
+      max_pinned = 6,
+    },
+    persistence = {
+      workspace = true,
+      results = false,
     },
     float_border = "rounded",
     keymaps = false, -- opt-in; never silently overwrite user mappings
@@ -112,46 +134,94 @@ function M.find_engine_binary()
     )
 end
 
----Set up default highlight groups linked to native Neovim groups for colorscheme compatibility.
+---Set up semantic highlight groups and ColorScheme adaptation.
 function M.setup_highlights()
-  local links = {
-    QaeroHeader = "Title",
-    QaeroBorder = "FloatBorder",
-    QaeroColumnHeader = "Identifier",
-    QaeroColumnType = "Type",
-    QaeroNull = "Comment",
-    QaeroNumber = "Number",
-    QaeroBoolean = "Boolean",
-    QaeroString = "String",
-    QaeroTruncated = "WarningMsg",
-    QaeroError = "DiagnosticError",
-    QaeroEnvDev = "DiagnosticOk",
-    QaeroEnvStaging = "DiagnosticWarn",
-    QaeroEnvProd = "DiagnosticError",
-    QaeroReadOnly = "WarningMsg",
-    QaeroConnected = "DiagnosticOk",
-    QaeroDisconnected = "Comment",
-    QaeroUncertain = "DiagnosticWarn",
-    QaeroTreeFolder = "Directory",
-    QaeroTreeTable = "Identifier",
-    QaeroTreeView = "Type",
-    QaeroTreeColumn = "Normal",
-    QaeroKeycap = "Special",
-    QaeroButton = "Function",
-    QaeroSection = "Title",
-    QaeroHint = "Comment",
-    QaeroAccent = "DiagnosticInfo",
-    QaeroTabActive = "TabLineSel",
-    QaeroTabInactive = "Comment",
-    QaeroGutter = "DiagnosticInfo",
-    QaeroRowNum = "LineNr",
-    QaeroNotice = "DiagnosticInfo",
-    QaeroWarn = "DiagnosticWarn",
-    QaeroBackdrop = "Normal",
-  }
-  for group, target in pairs(links) do
-    vim.api.nvim_set_hl(0, group, { default = true, link = target })
+  require("qaero.ui.theme").setup()
+end
+
+local VALID_LAYOUTS = {
+  studio = true,
+  editor = true,
+  data = true,
+  side_by_side = true,
+  compare = true,
+  horizontal = true, -- legacy standalone split layout
+  vertical = true, -- legacy standalone split layout
+}
+local VALID_PRESENTATIONS = { floating = true, docked = true }
+local VALID_PICKERS = { auto = true, native = true, snacks = true, telescope = true, fzf = true }
+
+---Validate and normalize configuration options, returning a list of warning strings (if any).
+---@param opts table
+---@return string[]
+function M.validate(opts)
+  local warnings = {}
+  local ui = opts.ui or {}
+
+  if ui.layout ~= nil and not VALID_LAYOUTS[ui.layout] then
+    warnings[#warnings + 1] = string.format("Invalid ui.layout %q; falling back to 'studio'", tostring(ui.layout))
+    ui.layout = "studio"
   end
+  if ui.presentation ~= nil and not VALID_PRESENTATIONS[ui.presentation] then
+    warnings[#warnings + 1] = string.format("Invalid ui.presentation %q; falling back to 'floating'", tostring(ui.presentation))
+    ui.presentation = "floating"
+  end
+  if ui.picker ~= nil and not VALID_PICKERS[ui.picker] then
+    warnings[#warnings + 1] = string.format("Invalid ui.picker %q; falling back to 'auto'", tostring(ui.picker))
+    ui.picker = "auto"
+  end
+  if ui.icons ~= nil and type(ui.icons) ~= "boolean" and ui.icons ~= "nerd" and ui.icons ~= "ascii" and ui.icons ~= "none" then
+    warnings[#warnings + 1] = string.format("Invalid ui.icons %q; falling back to 'nerd'", tostring(ui.icons))
+    ui.icons = "nerd"
+  end
+
+  -- Reconcile legacy options with newer unified options without contradictions.
+  if ui.border == nil and ui.float_border ~= nil then
+    ui.border = ui.float_border
+  elseif ui.border ~= nil then
+    ui.float_border = ui.border
+  end
+
+  ui.studio = ui.studio or {}
+  ui.results = ui.results or {}
+  ui.persistence = ui.persistence or {}
+  ui.explorer = ui.explorer or {}
+
+  if ui.studio.sticky_header == false then
+    ui.results.sticky_header = false
+  elseif ui.results.sticky_header == false then
+    ui.studio.sticky_header = false
+  end
+
+  if ui.studio.persist_tabs == false or ui.persistence.workspace == false then
+    ui.studio.persist_tabs = false
+    ui.persistence.workspace = false
+  end
+
+  if ui.explorer.width and (type(ui.explorer.width) ~= "number" or ui.explorer.width < 18) then
+    warnings[#warnings + 1] = "ui.explorer.width must be >= 18; clamped to 18"
+    ui.explorer.width = 18
+  end
+  if ui.explorer.width and ui.studio.sidebar_width == M.defaults.ui.studio.sidebar_width then
+    ui.studio.sidebar_width = ui.explorer.width
+  end
+
+  if opts.results then
+    if type(opts.results.batch_size) ~= "number" or opts.results.batch_size < 1 then
+      warnings[#warnings + 1] = "results.batch_size must be >= 1; reset to 100"
+      opts.results.batch_size = 100
+    end
+    if type(opts.results.max_rows) ~= "number" or opts.results.max_rows < 1 then
+      warnings[#warnings + 1] = "results.max_rows must be >= 1; reset to 10000"
+      opts.results.max_rows = 10000
+    end
+    if type(opts.results.max_cell_width) ~= "number" or opts.results.max_cell_width < 4 then
+      warnings[#warnings + 1] = "results.max_cell_width must be >= 4; reset to 48"
+      opts.results.max_cell_width = 48
+    end
+  end
+
+  return warnings
 end
 
 ---Apply optional opt-in global keymaps only when explicitly enabled.
@@ -195,10 +265,25 @@ end
 ---Configure qaero.nvim options.
 ---@param opts table|nil
 function M.setup(opts)
-  M.options = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), opts or {})
+  local user = opts or {}
+  local merged = vim.tbl_deep_extend("force", vim.deepcopy(M.defaults), user)
+  -- Respect explicit legacy border override if user passed float_border without border
+  if user.ui and user.ui.float_border ~= nil and user.ui.border == nil then
+    merged.ui.border = user.ui.float_border
+  end
+  -- Respect explicit legacy sidebar_width if user passed studio.sidebar_width without explorer.width
+  if user.ui and user.ui.studio and user.ui.studio.sidebar_width and not (user.ui.explorer and user.ui.explorer.width) then
+    merged.ui.explorer.width = user.ui.studio.sidebar_width
+  end
+  local warnings = M.validate(merged)
+  M.options = merged
   M._configured = true
+  M._warnings = warnings
   M.setup_highlights()
   M.setup_keymaps()
+  for _, w in ipairs(warnings) do
+    vim.notify("Qaero config: " .. w, vim.log.levels.WARN)
+  end
 end
 
 return M
