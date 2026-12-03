@@ -48,6 +48,13 @@ local function show_info_float(title, lines, ft)
   if ft and ft ~= "" then
     vim.bo[buf].filetype = ft
   end
+  local safe_lines = {}
+  for _, l in ipairs(lines) do
+    for _, seg in ipairs(vim.split(tostring(l or ""):gsub("\r\n", "\n"), "\n", { plain = true })) do
+      safe_lines[#safe_lines + 1] = seg
+    end
+  end
+  lines = safe_lines
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
   vim.bo[buf].modifiable = false
 

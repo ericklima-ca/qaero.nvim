@@ -52,20 +52,23 @@ local function detect_clipboard_db_url()
     local ok, val = pcall(vim.fn.getreg, reg)
     if ok and type(val) == "string" then
       local trimmed = vim.trim(val)
-      local lower = trimmed:lower()
-      local inner = lower
-      if vim.startswith(inner, "psql ") then
-        inner = vim.trim(inner:sub(6)):gsub('^["\']', ""):gsub('["\']$', "")
-      end
-      if
-        vim.startswith(inner, "postgres://")
-        or vim.startswith(inner, "postgresql://")
-        or vim.startswith(inner, "sqlite://")
-        or vim.startswith(inner, "sqlite3://")
-        or vim.startswith(inner, "sqlite:")
-        or (inner:find("%f[%w]host%s*=") and (inner:find("%f[%w]dbname%s*=") or inner:find("%f[%w]user%s*=")))
-      then
-        return trimmed
+      -- Ignore multiline clipboard blocks (e.g., copied code/logs); single-line URLs with trailing CRLF are trimmed cleanly above.
+      if trimmed ~= "" and not trimmed:find("[\r\n]") then
+        local lower = trimmed:lower()
+        local inner = lower
+        if vim.startswith(inner, "psql ") then
+          inner = vim.trim(inner:sub(6)):gsub('^["\']', ""):gsub('["\']$', "")
+        end
+        if
+          vim.startswith(inner, "postgres://")
+          or vim.startswith(inner, "postgresql://")
+          or vim.startswith(inner, "sqlite://")
+          or vim.startswith(inner, "sqlite3://")
+          or vim.startswith(inner, "sqlite:")
+          or (inner:find("%f[%w]host%s*=") and (inner:find("%f[%w]dbname%s*=") or inner:find("%f[%w]user%s*=")))
+        then
+          return trimmed
+        end
       end
     end
   end
@@ -404,7 +407,12 @@ function M.open(opts)
     row_meta = {}
     nav_lines = {}
 
+    local function one_line(s)
+      return tostring(s or ""):gsub("\r\n", " "):gsub("[\r\n]", " ")
+    end
+
     local function push(text, hl)
+      text = one_line(text)
       local lnum = #lines
       lines[#lines + 1] = text
       if hl then
@@ -415,21 +423,21 @@ function M.open(opts)
 
     local function push_action_row(key, hotkey_str, label, hint, hl)
       local lnum = #lines
-      local text = string.format("    [%s] %s", hotkey_str, label)
+      local text = one_line(string.format("    [%s] %s", hotkey_str, label))
       lines[#lines + 1] = text
       row_meta[#lines] = { key = key, kind = "action", hint = hint }
       nav_lines[#nav_lines + 1] = #lines
       hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 4 + #hotkey_str + 2, hl = "QaeroKeycap" }
       hls[#hls + 1] = { line = lnum, col_start = 4 + #hotkey_str + 3, col_end = #text, hl = hl or "QaeroButton" }
       if hint and hint ~= "" then
-        virt_texts[#virt_texts + 1] = { line = lnum, text = hint }
+        virt_texts[#virt_texts + 1] = { line = lnum, text = one_line(hint) }
       end
     end
 
     local function push_field_row(item)
       local lnum = #lines
-      local val_str = tostring(item.value or "")
-      local text = string.format("    %-14s  %s", item.label, val_str)
+      local val_str = one_line(item.value)
+      local text = one_line(string.format("    %-14s  %s", item.label, val_str))
       lines[#lines + 1] = text
       row_meta[#lines] = { key = item.key, kind = item.kind, hint = item.hint }
       nav_lines[#nav_lines + 1] = #lines
@@ -490,7 +498,7 @@ function M.open(opts)
 
     if form.status_line and form.status_line ~= "" then
       push("")
-      for _, sl in ipairs(vim.split(form.status_line, "\n", { plain = true })) do
+      for _, sl in ipairs(vim.split(form.status_line:gsub("\r\n", "\n"), "\n", { plain = true })) do
         push("  " .. sl, form.status_hl or "QaeroHint")
       end
     end

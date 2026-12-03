@@ -219,6 +219,9 @@ function M.is_connection_url(s)
     return false
   end
   local trimmed = vim.trim(s)
+  if trimmed == "" or trimmed:find("[\r\n]") then
+    return false
+  end
   local lower = trimmed:lower()
   -- Strip optional `psql ` command wrapper and surrounding quotes (e.g. copied from Azure Portal)
   if vim.startswith(lower, "psql ") then

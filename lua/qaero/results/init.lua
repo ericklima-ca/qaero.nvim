@@ -482,13 +482,16 @@ local function render_messages_lines(messages)
   local jumps = {}
 
   local function push(txt, hl, jump)
-    local lnum = #lines
-    lines[#lines + 1] = txt
-    if hl then
-      hls[#hls + 1] = { line = lnum, col_start = 0, col_end = #txt, hl = hl }
-    end
-    if jump then
-      jumps[#lines] = jump
+    for idx, seg in ipairs(vim.split(tostring(txt or ""):gsub("\r\n", "\n"), "\n", { plain = true })) do
+      local line_txt = (idx == 1) and seg or ("              " .. seg)
+      local lnum = #lines
+      lines[#lines + 1] = line_txt
+      if hl then
+        hls[#hls + 1] = { line = lnum, col_start = 0, col_end = #line_txt, hl = hl }
+      end
+      if jump then
+        jumps[#lines] = jump
+      end
     end
   end
 

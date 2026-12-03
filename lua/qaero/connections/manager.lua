@@ -147,6 +147,7 @@ function M.open(opts)
     nav_lines = {}
 
     local function push(text, hl)
+      text = tostring(text or ""):gsub("\r\n", " "):gsub("[\r\n]", " ")
       local lnum = #lines
       lines[#lines + 1] = text
       if hl then
@@ -246,7 +247,9 @@ function M.open(opts)
 
     if status_banner and status_banner ~= "" then
       push("")
-      push("  " .. status_banner, status_hl)
+      for _, sl in ipairs(vim.split(status_banner:gsub("\r\n", "\n"), "\n", { plain = true })) do
+        push("  " .. sl, status_hl)
+      end
     end
     push("")
 

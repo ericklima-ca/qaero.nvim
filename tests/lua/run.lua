@@ -544,7 +544,26 @@ test("SQLite URL detection, profile prep, modal rendering, and main-schema cmp c
   assert_eq(connections.is_connection_url(":memory:"), true, ":memory: recognized")
   assert_eq(connections.is_connection_url('psql "host=myazure.postgres.database.azure.com port=5432 dbname=app user=admin sslmode=require"'), true, "Azure psql libpq string recognized")
   assert_eq(connections.is_connection_url("host=myazure.postgres.database.azure.com dbname=app user=admin"), true, "libpq key-value string recognized")
+  assert_eq(connections.is_connection_url("host=localhost\r\nuser=postgres"), false, "multiline clipboard text rejected as URL")
   assert_eq(connections.is_connection_url("my_profile"), false, "plain profile name not treated as URL")
+
+  -- Regression test (Issue #1): multiline Windows CRLF clipboard containing host=/user= must not crash modal.open()
+  local orig_getreg = vim.fn.getreg
+  vim.fn.getreg = function(reg)
+    if reg == "+" or reg == "*" then
+      return "host=myserver.postgres.database.azure.com\r\nuser=admin\r\ndbname=app\r\n"
+    end
+    return orig_getreg(reg)
+  end
+  local ok_ml, mbuf_ml, mwin_ml = pcall(modal.open)
+  vim.fn.getreg = orig_getreg
+  assert_eq(ok_ml, true, "modal.open() succeeds with multiline CRLF clipboard: " .. tostring(mbuf_ml))
+  assert_true(vim.api.nvim_buf_is_valid(mbuf_ml), "modal buffer valid despite multiline CRLF clipboard")
+  local ml_text = table.concat(vim.api.nvim_buf_get_lines(mbuf_ml, 0, -1, false), "\n")
+  assert_true(ml_text:find("Fill from Clipboard URL", 1, true) == nil, "multiline snippet not mistaken for clipboard URL")
+  if mwin_ml and vim.api.nvim_win_is_valid(mwin_ml) then
+    vim.api.nvim_win_close(mwin_ml, true)
+  end
 
   local payload, err = security.prepare_profile("sq_local", { path = "./data.db", readonly = true }, false)
   assert_eq(err, nil, "sqlite profile prepared cleanly")
