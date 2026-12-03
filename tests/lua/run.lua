@@ -691,6 +691,385 @@ test("results SQL predicate filter evaluates =, !=, >, <, AND/OR/NOT, IN, BETWEE
   assert_true(w11 ~= nil and w11:find("Unknown column", 1, true) ~= nil, "warns about unknown column")
 end)
 
+-- 14. Theme semantic highlights, ColorScheme adaptation, user overrides & transparent background
+test("theme adapts to dark/light ColorScheme, preserves user overrides, and respects transparent bg", function()
+  local theme = require("qaero.ui.theme")
+  local orig_bg = vim.o.background
+
+  -- User override must survive theme.apply()
+  vim.api.nvim_set_hl(0, "QaeroValueNumber", { fg = 0x123456 })
+  vim.o.background = "dark"
+  theme.setup()
+  local num_hl = vim.api.nvim_get_hl(0, { name = "QaeroValueNumber", link = false })
+  assert_eq(num_hl.fg, 0x123456, "user highlight override preserved")
+
+  -- Switch to light background and trigger ColorScheme
+  vim.o.background = "light"
+  vim.api.nvim_exec_autocmds("ColorScheme", {})
+  assert_true(#theme.group_names() >= 45, "all semantic highlight groups registered")
+
+  -- Transparent background safety: when Normal.bg is nil, QaeroGridAlternateRow does not force opaque bg
+  vim.api.nvim_set_hl(0, "Normal", { fg = 0xFFFFFF })
+  vim.api.nvim_set_hl(0, "NormalFloat", { fg = 0xFFFFFF })
+  vim.api.nvim_set_hl(0, "QaeroGridAlternateRow", {})
+  theme.apply()
+  local alt_hl = vim.api.nvim_get_hl(0, { name = "QaeroGridAlternateRow", link = false })
+  assert_eq(alt_hl.bg, nil, "transparent background leaves alternating row transparent")
+
+  -- Focused vs inactive winhighlight differs
+  local wh_foc = theme.winhighlight(true)
+  local wh_in = theme.winhighlight(false)
+  assert_true(wh_foc:find("QaeroBorderFocused", 1, true) ~= nil, "focused winhighlight uses QaeroBorderFocused")
+  assert_true(wh_in:find("QaeroBorder,", 1, true) ~= nil, "inactive winhighlight uses QaeroBorder")
+
+  vim.o.background = orig_bg
+end)
+
+-- 15. Icon registry Nerd Font / pure-ASCII fallback parity & config validation
+test("icons have 100% pure-ASCII fallbacks and config.validate catches invalid values safely", function()
+  local icons = require("qaero.ui.icons")
+  local config = require("qaero.config")
+  local nerd, ascii = icons._sets()
+
+  for k, v in pairs(nerd) do
+    if type(v) == "string" then
+      assert_true(type(ascii[k]) == "string" and #ascii[k] > 0, "missing ASCII fallback for icon: " .. k)
+      assert_true(ascii[k]:find("[\128-\255]") == nil, "ASCII fallback must be pure 7-bit ASCII for: " .. k)
+    end
+  end
+  for k, _ in pairs(nerd.kind) do
+    assert_true(type(ascii.kind[k]) == "string" and #ascii.kind[k] > 0, "missing ASCII kind fallback: " .. k)
+    assert_true(ascii.kind[k]:find("[\128-\255]") == nil, "ASCII kind fallback must be pure ASCII: " .. k)
+  end
+
+  local orig_icons = config.options.ui.icons
+  config.options.ui.icons = false
+  assert_eq(icons.is_ascii(), true, "ui.icons = false enables ASCII fallback")
+  assert_eq(icons.get("chevron_down"), "v", "ASCII chevron_down")
+  config.options.ui.icons = "ascii"
+  assert_eq(icons.is_ascii(), true, "ui.icons = 'ascii' enables ASCII fallback")
+  config.options.ui.icons = orig_icons
+
+  local bad = vim.deepcopy(config.defaults)
+  bad.ui.layout = "nonexistent"
+  bad.ui.presentation = "invalid_pres"
+  bad.ui.picker = "unknown_picker"
+  bad.results.batch_size = -5
+  local warnings = config.validate(bad)
+  assert_true(#warnings >= 4, "config.validate reports all invalid fields")
+  assert_eq(bad.ui.layout, "studio", "invalid layout falls back to studio")
+  assert_eq(bad.ui.presentation, "floating", "invalid presentation falls back to floating")
+  assert_eq(bad.ui.picker, "auto", "invalid picker falls back to auto")
+  assert_eq(bad.results.batch_size, 100, "invalid batch_size falls back to 100")
+end)
+
+-- 16. Adaptive geometry across all 5 layouts and 5 terminal sizes (80x24 .. 200x60)
+test("adaptive layout geometry stays valid across 80x24, 100x30, 120x40, 160x50, 200x60 and all 5 layouts", function()
+  local layout = require("qaero.ui.layout")
+  local sizes = { { 80, 24 }, { 100, 30 }, { 120, 40 }, { 160, 50 }, { 200, 60 } }
+  local layouts = { "studio", "editor", "data", "side_by_side", "compare" }
+
+  for _, sz in ipairs(sizes) do
+    local cols, lines = sz[1], sz[2]
+    for _, lname in ipairs(layouts) do
+      local g = layout.compute_geometry(cols, lines, {
+        layout = lname,
+        mode = "float",
+        sidebar_visible = true,
+        drawer_visible = (lname == "studio" or lname == "data"),
+        sticky_header = true,
+        show_header = true,
+        show_statusbar = true,
+      })
+      assert_true(g.outer.width <= cols and g.outer.height <= lines, string.format("outer fits %dx%d (%s)", cols, lines, lname))
+      for k, rect in pairs(g) do
+        if k ~= "outer" then
+          assert_true(rect.width >= 10, string.format("%s width >= 10 at %dx%d (%s)", k, cols, lines, lname))
+          assert_true(rect.height >= 1, string.format("%s height >= 1 at %dx%d (%s)", k, cols, lines, lname))
+          assert_true(rect.row >= 0 and rect.col >= 0, string.format("%s non-negative origin at %dx%d (%s)", k, cols, lines, lname))
+          assert_true(rect.col + rect.width <= cols, string.format("%s fits horizontally at %dx%d (%s)", k, cols, lines, lname))
+        end
+      end
+      if lines >= 30 then
+        assert_true(g.header ~= nil and g.statusbar ~= nil, string.format("header & statusbar shown at %dx%d", cols, lines))
+      end
+    end
+  end
+end)
+
+-- 17. Repeated layout switching, floating <-> docked presentation, window deletion recovery & focus restoration
+test("Studio switches all layouts & floating/docked presentations preserving buffers and recovering from WinClosed", function()
+  local config = require("qaero.config")
+  local core_state = require("qaero.core.state")
+  local workspace = require("qaero.ui.workspace")
+  local layout = require("qaero.ui.layout")
+  local tabs = require("qaero.editor.tabs")
+
+  local tmp_data = vim.fn.tempname()
+  vim.fn.mkdir(tmp_data, "p")
+  config.options.engine.data_dir = tmp_data
+  core_state._reset_for_test()
+  tabs._reset_for_test()
+  workspace._reset_for_test()
+
+  local orig_win = vim.api.nvim_get_current_win()
+  workspace.open()
+  local t1 = tabs.new_tab({ title = "Main SQL", sql = "SELECT 42;" })
+  local orig_buf = t1.buf
+
+  for _, lname in ipairs({ "editor", "data", "side_by_side", "compare", "studio" }) do
+    assert_eq(workspace.set_layout(lname), true, "switch layout to " .. lname)
+    assert_eq(layout.get_state().layout, lname, "state reflects " .. lname)
+    assert_true(vim.api.nvim_buf_is_valid(orig_buf), "SQL buffer survived layout switch to " .. lname)
+  end
+
+  -- Switch floating -> docked tabpage -> floating without losing tabs or buffers
+  assert_eq(workspace.set_presentation("docked"), true, "switched to docked tabpage")
+  assert_eq(layout.get_state().presentation, "docked", "presentation is docked")
+  assert_true(vim.api.nvim_buf_is_valid(orig_buf), "SQL buffer survived docked switch")
+
+  assert_eq(workspace.set_presentation("floating"), true, "switched back to floating")
+  assert_eq(layout.get_state().presentation, "floating", "presentation is floating")
+  assert_eq(layout.get_win("editor") ~= nil, true, "editor float restored")
+
+  -- Simulate manual `:q` on sidebar window: Studio stays open & recovers cleanly
+  local sb_win = layout.get_win("sidebar")
+  if sb_win then
+    vim.api.nvim_win_close(sb_win, true)
+    vim.wait(30, function() return layout.get_state().sidebar_visible == false end)
+    assert_eq(layout.is_open(), true, "Studio remains open after sidebar closed")
+  end
+
+  workspace.close()
+  assert_eq(layout.is_open(), false, "Studio closed cleanly")
+  assert_eq(vim.api.nvim_get_current_win(), orig_win, "focus returned to original window")
+
+  tabs._reset_for_test()
+  core_state._reset_for_test()
+  config.options.engine.data_dir = nil
+end)
+
+-- 18. Connection Dashboard & error classification
+test("Connection Dashboard renders cleanly and error classifier categorizes connection failures", function()
+  local connections = require("qaero.connections")
+  local dashboard = require("qaero.connections.dashboard")
+
+  assert_eq(connections.classify_error("dial tcp: lookup bad.host: no such host").category, "DNS failure", "DNS classified")
+  assert_eq(connections.classify_error("i/o timeout after 5s").category, "Connection timeout", "timeout classified")
+  assert_eq(connections.classify_error("FATAL: password authentication failed for user admin (SQLSTATE 28P01)").category, "Authentication failure", "auth classified")
+  assert_eq(connections.classify_error("x509: certificate signed by unknown authority").category, "TLS failure", "TLS classified")
+  assert_eq(connections.classify_error("FATAL: database \"nope\" does not exist (3D000)").category, "Invalid database", "invalid db classified")
+  assert_eq(connections.classify_error("permission denied for database app (42501)").category, "Permission error", "permission classified")
+  -- Must redact secrets even inside error classification!
+  local c_err = connections.classify_error("connect postgres://admin:s3cr3tPass@db:5432/app failed")
+  assert_true(c_err.message:find("s3cr3tPass", 1, true) == nil, "classified error redacts password")
+
+  local dbuf, dwin = dashboard.open()
+  assert_true(vim.api.nvim_buf_is_valid(dbuf) and vim.api.nvim_win_is_valid(dwin), "dashboard opened cleanly")
+  local dtext = table.concat(vim.api.nvim_buf_get_lines(dbuf, 0, -1, false), "\n")
+  assert_true(dtext:find("Q A E R O", 1, true) ~= nil, "dashboard shows brand header")
+  assert_true(dtext:find("New connection", 1, true) ~= nil, "dashboard shows New connection action")
+  assert_true(dtext:find("Restore workspace", 1, true) ~= nil, "dashboard shows Restore workspace action")
+  dashboard.close()
+  assert_eq(dashboard.is_open(), false, "dashboard closed cleanly")
+end)
+
+-- 19. Action Registry, contextual prioritization, unavailability safety & Picker fuzzy matching
+test("Action Registry enforces availability without substitution and Picker fuzzy scores accurately", function()
+  local actions = require("qaero.core.actions")
+  local picker = require("qaero.ui.picker")
+  local results = require("qaero.results")
+  local core_state = require("qaero.core.state")
+  core_state._reset_for_test()
+  results._set_test_state({ result_sets = {} })
+
+  -- Unavailable action MUST return false + reason and NOT execute another action
+  local ok, reason = actions.execute("results.filter", { pane = "results", has_results = false })
+  assert_eq(ok, false, "results.filter unavailable with no results")
+  assert_true(type(reason) == "string" and #reason > 0, "returns clear unavailability reason")
+
+  -- Contextual list prioritizes focused pane first
+  local ed_list = actions.list({ pane = "editor", ft = "sql" })
+  assert_true(#ed_list > 5, "editor actions listed")
+  assert_eq(ed_list[1].category, "Query", "editor palette prioritizes Query actions first")
+
+  -- Fuzzy scorer ranks prefix > substring > subsequence > nil
+  local s_pre = picker.fuzzy_score("ord", "orders")
+  local s_sub = picker.fuzzy_score("ord", "user_orders")
+  local s_seq = picker.fuzzy_score("ord", "o_r_d_e_r")
+  local s_nil = picker.fuzzy_score("xyz", "orders")
+  assert_true(s_pre and s_sub and s_seq and s_pre > s_sub and s_sub > s_seq, "fuzzy score ranking order")
+  assert_eq(s_nil, nil, "non-matching returns nil")
+  assert_eq(picker.resolve_backend("native"), "native", "explicit native backend respected")
+
+  -- Optional integrations degrade gracefully when absent
+  assert_eq(type(require("qaero.integrations.snacks").is_available()), "boolean", "snacks probe safe")
+  assert_eq(type(require("qaero.integrations.telescope").is_available()), "boolean", "telescope probe safe")
+  assert_eq(type(require("qaero.integrations.fzf").is_available()), "boolean", "fzf probe safe")
+  assert_eq(type(require("qaero.integrations.which_key").is_available()), "boolean", "which-key probe safe")
+end)
+
+-- 20. Semantic highlighting, Unicode widths, selection, exact serialization, column management, pinning, compare & Record Inspector
+test("Grid semantics, Unicode widths, selection, exact serialization, column prefs, pins & Inspector work", function()
+  local renderer = require("qaero.results.renderer")
+  local results = require("qaero.results")
+  local drawer = require("qaero.results.drawer")
+  local core_state = require("qaero.core.state")
+  local ui_comp = require("qaero.ui.components")
+  core_state._reset_for_test()
+
+  -- Unicode & emoji display width + truncation
+  local long_uni = "🚀 こんにちは世界 — very long string value"
+  local trunc, did_trunc = ui_comp.truncate_display(long_uni, 14)
+  assert_eq(did_trunc, true, "long Unicode truncated")
+  assert_true(ui_comp.display_width(trunc) <= 14, "truncated Unicode fits display width <= 14")
+
+  -- Semantic value classification: NULL, empty string, zero, false, date, JSON, binary, FK all distinct
+  local cols = {
+    { name = "id", data_type = "bigint", kind = "integer" },
+    { name = "customer_id", data_type = "bigint", kind = "integer" },
+    { name = "name", data_type = "text", kind = "string" },
+    { name = "active", data_type = "bool", kind = "boolean" },
+    { name = "created_at", data_type = "timestamptz", kind = "timestamp" },
+    { name = "meta", data_type = "jsonb", kind = "json" },
+    { name = "raw_bin", data_type = "bytea", kind = "binary" },
+  }
+  local rows = {
+    {
+      { text = "9223372036854775807", kind = "integer" },
+      { text = "42", kind = "integer" },
+      { text = "", kind = "string" }, -- empty string (NOT null!)
+      { text = "false", kind = "boolean" },
+      { text = "2026-12-03T10:00:00Z", kind = "timestamp" },
+      { text = '{"tier":"pro"}', kind = "json" },
+      { text = "\\xdeadbeef", kind = "binary" },
+    },
+    {
+      { text = "0", kind = "integer" },
+      { is_null = true, kind = "null" },
+      { text = "Ada 🚀 こんにちは", kind = "string" },
+      { text = "true", kind = "boolean" },
+      { text = "2026-12-04T11:00:00Z", kind = "timestamp" },
+      { is_null = true, kind = "null" },
+      { is_null = true, kind = "null" },
+    },
+  }
+
+  local rendered = renderer.render_table(cols, rows, {
+    max_cell_width = 24,
+    lazy_highlights = true,
+    fk_map = { customer_id = true },
+    col_prefs = { hidden = { [7] = true }, frozen = 1 },
+  })
+  assert_eq(#rendered.vis_cols, 6, "hidden column 7 excluded from visible columns")
+  assert_eq(rendered.frozen_count, 1, "frozen column count applied")
+
+  -- Viewport single-line highlight computation covers all semantic groups + selection + cursor cell
+  local line1_hls = renderer.compute_line_highlights(rendered, rows, 1, rendered.body_lines[1], {
+    cursor_row = 1,
+    cursor_vis_col = 2,
+    selection = { mode = "rect", r1 = 1, c1 = 1, r2 = 2, c2 = 3 },
+  })
+  local seen_hls = {}
+  for _, h in ipairs(line1_hls) do seen_hls[h.hl] = true end
+  assert_true(seen_hls["QaeroValueNumber"], "Number semantic hl")
+  assert_true(seen_hls["QaeroValueForeignKey"], "FK semantic hl")
+  assert_true(seen_hls["QaeroValueEmptyString"], "EmptyString semantic hl")
+  assert_true(seen_hls["QaeroValueBoolean"], "Boolean semantic hl")
+  assert_true(seen_hls["QaeroValueDate"], "Date semantic hl")
+  assert_true(seen_hls["QaeroValueJSON"], "JSON semantic hl")
+  assert_true(seen_hls["QaeroGridSelection"], "Selection hl")
+  assert_true(seen_hls["QaeroGridCursorCell"], "Cursor cell hl")
+  assert_true(seen_hls["QaeroGridFrozenSep"], "Frozen divider hl")
+
+  -- Exact serialization preserves full int64 & empty string vs NULL
+  local json_out = renderer.serialize_selection(cols, rows, { 1, 3 }, { 1, 2 }, "json")
+  assert_true(json_out:find('"9223372036854775807"', 1, true) ~= nil, "lossless int64 preserved in JSON export")
+  local csv_out = renderer.serialize_selection(cols, rows, { 1, 3 }, { 1, 2 }, "csv")
+  assert_true(csv_out:find("id,name", 1, true) ~= nil, "CSV header included")
+  local md_out = renderer.serialize_selection(cols, rows, { 1, 3 }, { 1, 2 }, "markdown")
+  assert_true(md_out:find("| id | name |", 1, true) ~= nil, "Markdown table rendered")
+
+  -- Pinning respects bounded cap & marks snapshots historical
+  results._set_test_state({
+    profile_name = "dev",
+    database = "app",
+    result_sets = { { statement_index = 0, columns = cols, rows = rows, elapsed_ms = 7, truncated = true } },
+  })
+  local p1 = results.pin_current("Before")
+  local p2 = results.pin_current("After")
+  assert_eq(#core_state.list_pins(), 2, "two snapshots pinned")
+  assert_eq(p1.historical, true, "pinned snapshot explicitly tagged historical")
+  assert_eq(p1.truncated, true, "pinned snapshot preserves truncated flag")
+  assert_eq(p2.label, "After", "custom pin label preserved")
+
+  -- Multi-mode Record Inspector: Record, JSON (lossless int64), SQL (refuses fabricated identity for ad-hoc)
+  drawer.update(cols, rows[1], 1, { total_rows = 2 })
+  drawer.set_mode("json")
+  local d_st = drawer._get_state_for_test()
+  local j_lines = table.concat(vim.api.nvim_buf_get_lines(d_st.buf, 0, -1, false), "\n")
+  assert_true(j_lines:find('"9223372036854775807"', 1, true) ~= nil, "Inspector JSON preserves lossless int64 as string")
+  drawer.set_mode("sql")
+  local s_lines = table.concat(vim.api.nvim_buf_get_lines(d_st.buf, 0, -1, false), "\n")
+  assert_true(s_lines:find("Row identity unavailable", 1, true) ~= nil, "Inspector SQL does not fabricate identity for ad-hoc query")
+  drawer.set_mode("record")
+end)
+
+-- 21. Expanded workspace persistence v2 + public Lua API compatibility
+test("workspace persistence v2 preserves cursor, layout, favorites & prefs safely and public API works", function()
+  local qaero = require("qaero")
+  local config = require("qaero.config")
+  local core_state = require("qaero.core.state")
+  local tabs = require("qaero.editor.tabs")
+
+  local tmp_data = vim.fn.tempname()
+  vim.fn.mkdir(tmp_data, "p")
+  config.options.engine.data_dir = tmp_data
+  core_state._reset_for_test()
+  tabs._reset_for_test()
+
+  core_state.set_layout("side_by_side")
+  core_state.touch_recent_connection("dev")
+  core_state.toggle_favorite_connection("dev")
+  core_state.set_column_prefs("dev|id:int8", { frozen = 1, widths = { [1] = 12 } })
+  local t = tabs.new_tab({ title = "Analysis", profile = "dev", sql = "SELECT 1;\nSELECT 2;\nSELECT 3;" })
+  t.cursor = { 3, 2 }
+  t.topline = 2
+  tabs.save_session()
+
+  -- Verify no result data or credentials in session.json
+  local sess_raw = table.concat(vim.fn.readfile(tmp_data .. "/workspace/session.json"), "\n")
+  assert_true(sess_raw:find("password", 1, true) == nil, "no credentials persisted")
+  assert_true(sess_raw:find("pinned_results", 1, true) == nil, "no result rows persisted")
+
+  -- Simulate restart
+  core_state._reset_for_test()
+  tabs._reset_for_test()
+  local restored = tabs.list()
+  assert_eq(core_state.get().layout, "side_by_side", "layout restored")
+  assert_eq(core_state.is_favorite_connection("dev"), true, "favorite connection restored")
+  assert_eq(core_state.get_column_prefs("dev|id:int8").frozen, 1, "column prefs restored")
+  assert_eq(restored[1].cursor, { 3, 2 }, "tab cursor position restored")
+  assert_eq(restored[1].topline, 2, "tab topline scroll restored")
+
+  -- Public API shapes
+  assert_eq(type(qaero.open), "function", "qaero.open")
+  assert_eq(type(qaero.close), "function", "qaero.close")
+  assert_eq(type(qaero.toggle), "function", "qaero.toggle")
+  assert_eq(type(qaero.actions.open), "function", "qaero.actions.open")
+  assert_eq(type(qaero.actions.execute), "function", "qaero.actions.execute")
+  assert_eq(type(qaero.workspace.set_layout), "function", "qaero.workspace.set_layout")
+  assert_eq(type(qaero.workspace.focus), "function", "qaero.workspace.focus")
+  assert_eq(type(qaero.workspace.toggle_panel), "function", "qaero.workspace.toggle_panel")
+  assert_eq(type(qaero.connections.select), "function", "qaero.connections.select")
+  assert_eq(type(getmetatable(qaero.connections).__call), "function", "qaero.connections callable for legacy compat")
+  assert_eq(type(qaero.results.inspect), "function", "qaero.results.inspect")
+
+  tabs._reset_for_test()
+  core_state._reset_for_test()
+  config.options.engine.data_dir = nil
+end)
+
 io.write(string.format("\nLua unit tests finished: %d passed, %d failed\n", passed, failed))
 if failed > 0 then
   vim.cmd("cquit 1")

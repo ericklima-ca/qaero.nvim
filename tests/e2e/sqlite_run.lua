@@ -265,7 +265,95 @@ test("quick-connect via bare SQLite file path and :memory:, plus CSV export", fu
   assert_eq(layout.is_open(), false, "Floating Studio minimized")
 end)
 
--- 6. Graceful shutdown
+-- 6. Foreign-key column metadata, Inspector PK SQL, Pinning & Side-by-Side Comparison
+test("SQLite FK metadata, Inspector PK SQL & Compare layout work end-to-end", function()
+  local entry = connections.get_active("sq_dev")
+  local cid = entry.connection_id
+  local buf = editor.open_scratch({ profile = "sq_dev", title = "FK Test" })
+
+  local fk_ddl_done = false
+  editor.execute_sql(
+    [[
+      CREATE TABLE reviews (
+        id INTEGER PRIMARY KEY,
+        book_id INTEGER NOT NULL REFERENCES books(id),
+        body TEXT
+      );
+      INSERT INTO reviews VALUES (10, 2, 'Great read');
+    ]],
+    {
+      buf = buf,
+      split_statements = true,
+      skip_confirm = true,
+      cb = function(err)
+        assert_eq(err, nil, "reviews DDL error")
+        fk_ddl_done = true
+      end,
+    }
+  )
+  wait_for(function() return fk_ddl_done end, 5000, "reviews table created")
+
+  local _, col_res = rpc.request_sync("metadata.list", {
+    connection_id = cid,
+    kind = "columns",
+    schema = "main",
+    parent = "reviews",
+    force_refresh = true,
+  }, 5000)
+  local saw_pk, saw_fk = false, false
+  for _, obj in ipairs(col_res.objects or {}) do
+    if obj.name == "id" and obj.extra and obj.extra.primary_key then
+      saw_pk = true
+    end
+    if obj.name == "book_id" and obj.extra and obj.extra.foreign_key and obj.extra.ref_table == "books" and obj.extra.ref_column == "id" then
+      saw_fk = true
+    end
+  end
+  assert_true(saw_pk, "reviews.id exposed as primary_key")
+  assert_true(saw_fk, "reviews.book_id exposed as foreign_key -> books.id")
+
+  -- Browse reviews via Explorer provenance so Inspector builds exact PK SQL
+  workspace.open()
+  local browse_done = false
+  editor.execute_sql('SELECT "id", "book_id", "body" FROM "reviews" ORDER BY "id" LIMIT 10;', {
+    buf = buf,
+    skip_confirm = true,
+    source_object = {
+      profile = "sq_dev",
+      connection_id = cid,
+      driver = "sqlite",
+      kind = "table",
+      schema = "main",
+      name = "reviews",
+    },
+    cb = function() browse_done = true end,
+  })
+  wait_for(function() return browse_done end, 5000, "reviews browse completed")
+
+  local drawer = require("qaero.results.drawer")
+  local rs = results.current_result_set()
+  drawer.set_visible(true)
+  drawer.update(rs.columns, rs.rows[1], 1, {
+    total_rows = #rs.rows,
+    source_object = results.get_state().source_object,
+  })
+  wait_for(function() return drawer._get_state_for_test().table_meta ~= nil end, 5000, "inspector fetched table_meta")
+  drawer.set_mode("sql")
+  local sql_txt = table.concat(vim.api.nvim_buf_get_lines(drawer._get_state_for_test().buf, 0, -1, false), "\n")
+  assert_true(sql_txt:find('WHERE "id" = 10;', 1, true) ~= nil, "Inspector generates exact PK WHERE clause: " .. sql_txt)
+
+  -- Pin & Compare layout
+  local p1 = results.pin_current("Reviews A")
+  local p2 = results.pin_current("Reviews B")
+  results.open_compare(p1.id, p2.id)
+  assert_eq(layout.get_state().layout, "compare", "switched to compare layout")
+  assert_true(layout.get_win("compare_a") ~= nil and layout.get_win("compare_b") ~= nil, "both compare panes visible")
+
+  workspace.set_layout("studio")
+  workspace.hide()
+end)
+
+-- 7. Graceful shutdown
 test("graceful engine shutdown terminates subprocess cleanly", function()
   qaero.shutdown(true)
   assert_eq(rpc.is_running(), false, "engine subprocess stopped cleanly")
