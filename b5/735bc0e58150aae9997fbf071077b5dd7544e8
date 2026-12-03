@@ -1,0 +1,38 @@
+lua/qaero/commands.lua
+  h_e33e178e7fff6d 24-43
+lua/qaero/core/actions.lua
+  h_e33e178e7fff6d 1-1041
+lua/qaero/health.lua
+  h_e33e178e7fff6d 121,124-128,130-147
+lua/qaero/history/init.lua
+  h_e33e178e7fff6d 4-5,43-48,50-51,53-57,66
+lua/qaero/init.lua
+  h_e33e178e7fff6d 1-4,10-13,19-25,29,46-66,75-77,85-199
+lua/qaero/integrations/blink.lua
+  h_e33e178e7fff6d 1-58
+lua/qaero/integrations/fzf.lua
+  h_e33e178e7fff6d 1-46
+lua/qaero/integrations/snacks.lua
+  h_e33e178e7fff6d 1-40
+lua/qaero/integrations/telescope.lua
+  h_e33e178e7fff6d 1-59
+lua/qaero/integrations/which_key.lua
+  h_e33e178e7fff6d 1-29
+lua/qaero/ui/menu.lua
+  h_e33e178e7fff6d 3,278,289,333-344
+lua/qaero/ui/picker.lua
+  h_e33e178e7fff6d 1-427
+plugin/qaero.lua
+  h_e33e178e7fff6d 20-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b5735bc0e58150aae9997fbf071077b5dd7544e8",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
