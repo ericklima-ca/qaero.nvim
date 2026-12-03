@@ -7,7 +7,7 @@ function M.redact(text)
   if type(text) ~= "string" or text == "" then
     return ""
   end
-  local out = text:gsub("([%a][%w%+%.%-]*://[^/%s:@]+:)([^@%s]+)(@)", "%1***%3")
+  local out = text:gsub("([%a][%w%+%.%-]*://[^/%s:]+:)([^/%s]+)(@)", "%1***%3")
   out = out:gsub("([pP][aA][sS][sS][wW][oO][rR][dD]%s*=%s*)('[^']*')", "%1***")
   out = out:gsub('([pP][aA][sS][sS][wW][oO][rR][dD]%s*=%s*)("[^"]*")', "%1***")
   out = out:gsub("([pP][aA][sS][sS][wW][oO][rR][dD]%s*=%s*)(%S+)", "%1***")

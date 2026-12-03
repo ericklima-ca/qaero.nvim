@@ -164,4 +164,50 @@ func TestParseAzurePostgresFormats(t *testing.T) {
 	if strings.Contains(p2.RedactedURL, "my_pw") {
 		t.Fatalf("RedactedURL leaked libpq password: %s", p2.RedactedURL)
 	}
+
+	// 3. Unencoded '@' and '#' in password (and '@' in Azure Single Server username)
+	p3, pw3, err := ParseConnectionURL("postgres://admin_user:p@ss@word#1@myazure.postgres.database.azure.com:5432/prod_db?sslmode=require", redactor)
+	if err != nil {
+		t.Fatalf("unencoded '@' password failed: %v", err)
+	}
+	if p3.Host != "myazure.postgres.database.azure.com" || p3.Database != "prod_db" || p3.User != "admin_user" || p3.TLSMode != "require" || pw3 != "p@ss@word#1" {
+		t.Fatalf("unexpected parse for unencoded '@': %+v pw=%q", p3, pw3)
+	}
+	if strings.Contains(p3.RedactedURL, "ss@word") || strings.Contains(p3.RedactedURL, "word") {
+		t.Fatalf("RedactedURL leaked '@' password: %s", p3.RedactedURL)
+	}
+
+	// 4. Already percent-encoded '%40' is preserved verbatim (never double-encoded)
+	p4, pw4, err := ParseConnectionURL("postgres://admin_user:p%40ss@myazure.postgres.database.azure.com:5432/prod_db?sslmode=require", redactor)
+	if err != nil {
+		t.Fatalf("encoded %%40 password failed: %v", err)
+	}
+	if pw4 != "p@ss" {
+		t.Fatalf("expected decoded 'p@ss', got %q", pw4)
+	}
+	_ = p4
+
+	// 5. Azure Single Server username with '@' AND password with '@'
+	p5, pw5, err := ParseConnectionURL("postgres://admin@myazure:p@ssword@myazure.postgres.database.azure.com:5432/prod_db?sslmode=require", redactor)
+	if err != nil {
+		t.Fatalf("azure user@server + p@ssword failed: %v", err)
+	}
+	if p5.User != "admin@myazure" || pw5 != "p@ssword" || p5.Host != "myazure.postgres.database.azure.com" {
+		t.Fatalf("unexpected parse for user@server + p@ssword: %+v pw=%q", p5, pw5)
+	}
+
+	// 6. BuildPGXPoolConfig also accepts unencoded '@' in URL env var
+	t.Setenv("QAERO_TEST_AT_URL", "postgres://admin:p@ss@127.0.0.1:5432/mydb?sslmode=disable")
+	prof := Profile{
+		Name:   "at_env",
+		Driver: "postgres",
+		URL:    &security.SecretRef{Env: "QAERO_TEST_AT_URL"},
+	}
+	cfg, _, err := prof.BuildPGXPoolConfig(redactor)
+	if err != nil {
+		t.Fatalf("BuildPGXPoolConfig with '@' URL failed: %v", err)
+	}
+	if cfg.ConnConfig.Password != "p@ss" || cfg.ConnConfig.Host != "127.0.0.1" || cfg.ConnConfig.Database != "mydb" {
+		t.Fatalf("unexpected pgxpool config: host=%q db=%q pw=%q", cfg.ConnConfig.Host, cfg.ConnConfig.Database, cfg.ConnConfig.Password)
+	}
 }

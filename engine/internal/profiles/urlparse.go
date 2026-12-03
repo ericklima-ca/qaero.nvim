@@ -56,6 +56,61 @@ func IsSQLiteTarget(raw string) bool {
 	return false
 }
 
+// NormalizePostgresURL tolerantly percent-encodes unencoded special characters (like '@', '#', '%', ':')
+// inside the password segment of a postgres:// or postgresql:// URI when standard parsing fails or sees '#' before '@'.
+// Valid already-encoded URLs (e.g. %40) are returned untouched.
+func NormalizePostgresURL(raw string, redactor *security.Redactor) string {
+	s := strings.TrimSpace(raw)
+	lower := strings.ToLower(s)
+	var scheme string
+	switch {
+	case strings.HasPrefix(lower, "postgresql://"):
+		scheme = s[:len("postgresql://")]
+	case strings.HasPrefix(lower, "postgres://"):
+		scheme = s[:len("postgres://")]
+	default:
+		return s
+	}
+
+	// Fast path: keep verbatim ONLY if both url.Parse and pgxpool.ParseConfig agree cleanly with no '@' in Host or Fragment.
+	// Note: pgx's own URL parser splits on the FIRST '@' (unlike net/url's LastIndex), so an unencoded '@' in password
+	// causes pgx to put the remainder into ConnConfig.Host ("ss@127.0.0.1") without returning a parse error!
+	if u, uerr := url.Parse(s); uerr == nil && !strings.Contains(u.Host, "@") && !strings.Contains(u.Fragment, "@") {
+		if cfg, perr := pgxpool.ParseConfig(s); perr == nil && !strings.Contains(cfg.ConnConfig.Host, "@") {
+			return s
+		}
+	}
+
+	rest := s[len(scheme):]
+	// Separate optional ?query suffix only if it occurs after a '/' (path), or if there is no '@' after '?'.
+	searchRange := rest
+	if qIdx := strings.IndexByte(rest, '?'); qIdx >= 0 && !strings.Contains(rest[qIdx:], "@") {
+		searchRange = rest[:qIdx]
+	}
+
+	atIdx := strings.LastIndexByte(searchRange, '@')
+	if atIdx <= 0 {
+		return s
+	}
+	userInfo := rest[:atIdx]
+	hostAndTail := rest[atIdx+1:]
+
+	colonIdx := strings.IndexByte(userInfo, ':')
+	if colonIdx < 0 {
+		return s
+	}
+	user := userInfo[:colonIdx]
+	pass := userInfo[colonIdx+1:]
+	if pass != "" && redactor != nil {
+		redactor.Register(pass)
+	}
+	// If user or pass was already partially/fully percent-escaped, preserve decoding only if valid; otherwise treat literally.
+	if unescUser, err := url.QueryUnescape(user); err == nil {
+		user = unescUser
+	}
+	return scheme + url.UserPassword(user, pass).String() + "@" + hostAndTail
+}
+
 // ParseConnectionURL parses a postgres://, libpq DSN, Azure `psql "..."`, sqlite://, file:, :memory:, or SQLite file path
 // into structured fields without leaking passwords in errors.
 func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, string, error) {
@@ -100,7 +155,8 @@ func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, st
 		}, "", nil
 	}
 
-	cfg, err := pgxpool.ParseConfig(trimmed)
+	normalized := NormalizePostgresURL(trimmed, redactor)
+	cfg, err := pgxpool.ParseConfig(normalized)
 	if err != nil {
 		return nil, "", fmt.Errorf("invalid PostgreSQL or SQLite connection URL: %s", redactor.Redact(err.Error()))
 	}
@@ -111,14 +167,14 @@ func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, st
 	}
 
 	tlsMode := "prefer"
-	if strings.Contains(trimmed, "://") {
-		if u, uerr := url.Parse(trimmed); uerr == nil {
+	if strings.Contains(normalized, "://") {
+		if u, uerr := url.Parse(normalized); uerr == nil {
 			if m := strings.ToLower(strings.TrimSpace(u.Query().Get("sslmode"))); m != "" {
 				tlsMode = m
 			}
 		}
 	} else {
-		for _, tok := range strings.Fields(trimmed) {
+		for _, tok := range strings.Fields(normalized) {
 			if strings.HasPrefix(strings.ToLower(tok), "sslmode=") {
 				tlsMode = strings.ToLower(strings.Trim(tok[len("sslmode="):], `'"`))
 			}
@@ -140,7 +196,7 @@ func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, st
 		User:        cfg.ConnConfig.User,
 		TLSMode:     tlsMode,
 		HasPassword: password != "",
-		RedactedURL: security.SanitizeDSN(trimmed),
+		RedactedURL: security.SanitizeDSN(normalized),
 		Suggested:   suggested,
 	}
 	return parsed, password, nil

@@ -115,8 +115,9 @@ func (p *Profile) BuildPGXPoolConfigWithKeychain(redactor *security.Redactor, ke
 		if strings.TrimSpace(rawURL) == "" {
 			return nil, Summary{}, fmt.Errorf("resolved connection url is empty")
 		}
-		// Register password extracted from URL if present.
-		cfg, err = pgxpool.ParseConfig(rawURL)
+		// Normalize unencoded '@' / '#' in password if needed, then parse.
+		normURL := NormalizePostgresURL(rawURL, redactor)
+		cfg, err = pgxpool.ParseConfig(normURL)
 		if err != nil {
 			return nil, Summary{}, fmt.Errorf("parsing connection url: %s", redactor.Redact(err.Error()))
 		}

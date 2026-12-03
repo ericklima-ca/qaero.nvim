@@ -101,6 +101,11 @@ test("security redacts URLs and DSN passwords and preserves env references", fun
     "URI password redaction"
   )
   assert_eq(
+    security.redact("err: postgres://admin:p@ss@word#1@myazure.postgres.database.azure.com:5432/db"),
+    "err: postgres://admin:***@myazure.postgres.database.azure.com:5432/db",
+    "URI password redaction with @ and #"
+  )
+  assert_eq(
     security.redact("host=localhost password='my secret' user=bob"),
     "host=localhost password=*** user=bob",
     "KV password redaction"

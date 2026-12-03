@@ -19,6 +19,14 @@ func TestRedactorMasksSecrets(t *testing.T) {
 			want: "failed connecting to postgres://alice:***@db.example.com:5432/app",
 		},
 		{
+			in:   "failed connecting to postgres://alice:p@ss@word#1@myazure.postgres.database.azure.com:5432/app",
+			want: "failed connecting to postgres://alice:***@myazure.postgres.database.azure.com:5432/app",
+		},
+		{
+			in:   "failed connecting to postgres://alice@myazure:p@ss@myazure.postgres.database.azure.com:5432/app",
+			want: "failed connecting to postgres://alice@myazure:***@myazure.postgres.database.azure.com:5432/app",
+		},
+		{
 			in:   "host=localhost user=bob password='p@ss word' dbname=test",
 			want: "host=localhost user=bob password=*** dbname=test",
 		},

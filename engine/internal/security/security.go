@@ -39,8 +39,8 @@ func (r *Redactor) Register(secret string) {
 }
 
 var (
-	// Matches URI credentials like postgres://user:pass@host
-	uriCredPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)([^@\s]+)(@)`)
+	// Matches URI credentials like postgres://user:p@ss@host or postgres://user@srv:p@ss@host (greedily up to the last '@' before '/' or whitespace).
+	uriCredPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:]+:)([^/\s]+)(@)`)
 	// Matches libpq key=value password pairs like password='foo bar' or password=secret
 	kvPassPattern = regexp.MustCompile(`(?i)(\bpassword\s*=\s*)('(?:\\.|[^'])*'|"(?:\\.|[^"])*"|\S+)`)
 )
@@ -71,7 +71,7 @@ func SanitizeDSN(dsn string) string {
 		return ""
 	}
 	if strings.Contains(dsn, "://") {
-		if u, err := url.Parse(dsn); err == nil {
+		if u, err := url.Parse(dsn); err == nil && !strings.Contains(u.Host, "@") && !strings.Contains(u.Fragment, "@") {
 			if u.User != nil {
 				if _, hasPass := u.User.Password(); hasPass {
 					u.User = url.UserPassword(u.User.Username(), "***")
@@ -84,6 +84,7 @@ func SanitizeDSN(dsn string) string {
 			}
 			return u.String()
 		}
+		return uriCredPattern.ReplaceAllString(dsn, "${1}***${3}")
 	}
 	return kvPassPattern.ReplaceAllString(dsn, "${1}***")
 }
