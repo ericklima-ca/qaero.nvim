@@ -1,0 +1,293 @@
+*qaero.txt*  A lightweight, keyboard-first database toolkit for Neovim
+
+==============================================================================
+CONTENTS                                                      *qaero-contents*
+
+  1. Introduction ........................................ |qaero-intro|
+  2. Setup & Configuration ............................... |qaero-setup|
+  3. Commands ............................................ |qaero-commands|
+  4. Buffer-Local Keymaps ................................ |qaero-keymaps|
+  5. Azure PostgreSQL & TLS .............................. |qaero-azure|
+  6. Security Model ...................................... |qaero-security|
+  7. Troubleshooting & Health ............................ |qaero-health|
+
+==============================================================================
+1. INTRODUCTION                                                  *qaero-intro*
+
+qaero.nvim is a lightweight PostgreSQL and SQLite database client and studio
+for Neovim 0.11+. It pairs a native Lua interface with a local pure-Go
+subprocess engine (`qaero-engine`) communicating via newline-delimited
+JSON-RPC 2.0 over stdin/stdout.
+
+The plugin registers commands lazily at startup without spawning the engine
+process or performing database I/O until a database action is invoked.
+
+==============================================================================
+2. SETUP & CONFIGURATION                                         *qaero-setup*
+
+Call `require("qaero").setup(opts)` with your connection profiles and options:
+>lua
+  require("qaero").setup({
+    connections = {
+      development = {
+        driver = "postgres",
+        url = { env = "DEV_DATABASE_URL" },
+        environment = "development",
+        tls = { mode = "prefer" },
+      },
+      local_sqlite = {
+        driver = "sqlite",
+        path = "./app.db",         -- local file path or ":memory:"
+        environment = "development",
+        readonly = false,
+      },
+      production = {
+        driver = "postgres",
+        host = "prod.example.com",
+        port = 5432,
+        database = "app",
+        user = "reader",
+        password = { env = "PROD_PG_PASSWORD" },
+        tls = { mode = "verify-full" },
+        environment = "production",
+        readonly = true,
+        history = false,
+      },
+    },
+    ui = {
+      layout = "horizontal",       -- "horizontal" or "vertical" (split fallback)
+      icons = "nerd",              -- "nerd" or "ascii"
+      studio = {
+        mode = "float",            -- "float" | "maximized"
+        width = 0.90,
+        height = 0.88,
+        backdrop = true,
+        backdrop_blend = 35,
+        sidebar_width = 32,
+        editor_ratio = 0.48,
+        drawer_ratio = 0.34,
+        sticky_header = true,      -- pinned borderless header float
+        persist_tabs = true,       -- persist tabs under ~/.local/share/qaero/workspace
+      },
+      explorer = { enabled = true, width = 34, include_system = false },
+      results = { height = 16, width = 64 },
+      keymaps = false,             -- opt-in global <leader>d* mappings
+    },
+    results = {
+      batch_size = 100,
+      max_rows = 10000,
+      max_cell_width = 48,
+      show_types = false,
+      null_display = "NULL",
+    },
+    query = {
+      timeout_ms = 30000,
+      confirm_mutations = true,
+    },
+    history = {
+      enabled = true,
+      max_entries = 1000,
+      retain_days = 30,
+      store_parameters = false,
+    },
+  })
+<
+Secret references support:
+  - `{ keychain = "account" }` resolved from macOS Keychain, Windows Credential Manager, or Linux secret-tool
+  - `{ env = "ENV_VAR" }` resolved lazily by the engine process
+  - `{ dotenv = ".env", key = "DATABASE_URL" }` resolved from a project .env file
+  - `{ prompt = true }` interactive `inputsecret()` prompt on connect
+  - Plain string values (kept in memory only; never persisted or logged)
+
+Saved profiles live in `~/.local/share/qaero/connections.json` (mode 0600) and
+optional project-local `.qaero.json` files (gated behind one-time SHA-256
+trust approval via `:QaeroTrustProject`).
+
+==============================================================================
+3. COMMANDS                                                   *qaero-commands*
+
+                                                                      *:Qaero*
+:Qaero                  Toggle the Floating SQL Studio (minimize/restore over
+                        your code without losing open tabs or running queries).
+
+                                                              *:QaeroMaximize*
+:QaeroMaximize          Toggle the Floating Studio between floating (90%x88%)
+                        and full-screen maximized mode.
+
+                                                                  *:QaeroZoom*
+:QaeroZoom [pane]       Zoom a single pane (`editor` or `results`) inside the
+                        Floating Studio, or restore multi-pane view.
+
+                                                               *:QaeroSidebar*
+:QaeroSidebar           Toggle the 3-mode studio sidebar (`Catalog`, `History`,
+                        `Saved`).
+
+                                                              *:QaeroOpenFile*
+:QaeroOpenFile          Open the current `.sql` buffer inside the Floating
+                        Studio without duplicating it.
+
+                                                                *:QaeroTabNew*
+:QaeroTabNew [name]     Create a new persisted SQL editor tab. Also available:
+                        |:QaeroTabNext|, |:QaeroTabPrev|, |:QaeroTabRename|,
+                        |:QaeroTabClose|, |:QaeroTabStar|.
+
+                                                               *:QaeroConnect*
+:QaeroConnect [name|url|path]
+                        Select or connect a profile, or quick-connect directly
+                        to a `postgres://...`, `sqlite://...`, `./app.db`, or
+                        `:memory:` target ephemerally without saving.
+
+                                                         *:QaeroAddConnection*
+:QaeroAddConnection     Open the interactive floating connection modal
+                        (supports `p` Paste URL, `i` Import from `.env`,
+                        `t` Test live, `s` Save & Connect).
+
+                                                        *:QaeroEditConnection*
+:QaeroEditConnection [name]
+                        Edit a registered connection profile in the modal.
+
+                                                      *:QaeroDeleteConnection*
+:QaeroDeleteConnection [name]
+                        Delete a saved/project/session connection profile and
+                        optionally remove its OS Keychain entry.
+
+                                                          *:QaeroTrustProject*
+:QaeroTrustProject      Inspect and approve a project-local `.qaero.json`.
+
+                                                            *:QaeroDisconnect*
+:QaeroDisconnect [name] Disconnect an active profile and close its sessions.
+
+                                                        *:QaeroTestConnection*
+:QaeroTestConnection [name]
+                        Validate connectivity and TLS without keeping a
+                        persistent session open.
+
+                                                                 *:QaeroQuery*
+:[range]QaeroQuery      Execute the PostgreSQL statement under the cursor, or
+                        the visual/line range if given.
+
+                                                              *:QaeroQueryAll*
+:QaeroQueryAll          Execute all statements in the current SQL buffer
+                        without discarding earlier result sets.
+
+                                                               *:QaeroScratch*
+:QaeroScratch [name]    Open a new `filetype=sql` scratchpad explicitly bound
+                        to a profile.
+
+                                                              *:QaeroExplorer*
+:QaeroExplorer          Toggle the lazy-loaded schema explorer sidebar.
+
+                                                             *:QaeroFindTable*
+:QaeroFindTable [pat]   Search tables and views on the active connection.
+
+                                                               *:QaeroResults*
+:QaeroResults           Open or focus the results window.
+
+                                                               *:QaeroHistory*
+:QaeroHistory [query]   Search local SQLite query history and reopen entries
+                        in a scratchpad bound to the original profile.
+
+                                                                *:QaeroExport*
+:QaeroExport [fmt]      Export loaded rows (file, clipboard, buffer) or start
+                        a cancellable streaming export directly from the
+                        database (`csv`, `tsv`, `json`, `markdown`).
+
+                                                               *:QaeroExplain*
+:[range]QaeroExplain[!] Display a PostgreSQL EXPLAIN plan. Adding `!` runs
+                        `EXPLAIN ANALYZE` after explicit confirmation because
+                        ANALYZE executes the underlying statement.
+
+                                                                *:QaeroCancel*
+:QaeroCancel            Cancel the currently running query or streaming export.
+
+==============================================================================
+4. BUFFER-LOCAL KEYMAPS                                        *qaero-keymaps*
+
+3-Mode Sidebar (`qaero-explorer` — nvim-tree style):
+  `1` / `2` / `3` Switch sidebar mode (`Catalog` / `History` / `Saved`)
+  `/` / `<Esc>`   Live inline filter / clear filter
+  `l` / `<Right>` Expand node (or step into first child)
+  `h` / `<Left>`  Collapse node (or jump to parent)
+  `<CR>`          Toggle expand / inspect leaf / open History or Saved tab
+  `o` / `b`       Open / browse bounded preview rows (table / view)
+  `<BS>` / `W`    Collapse parent / collapse all nodes
+  `a`             Add new database connection (floating modal)
+  `e` / `r`       Edit / rename selected connection profile
+  `d`             Delete connection, history/saved entry, or draft DROP SQL
+  `i` / `K`       Inspect metadata, columns, constraints, indexes & DDL
+  `g`             Generate SQL template into a new tab
+  `s` / `n`       Open a new SQL tab for selected profile
+  `y` / `Y`       Copy qualified name / copy SELECT query
+  `t`             Test connection & TLS live
+  `c` / `x`       Connect / disconnect profile
+  `f`             Fuzzy find table / view
+  `R`             Invalidate cache and refresh node
+  `m` / `M`       Context action menu / Connections Manager dashboard
+  `z` / `q`       Toggle full-screen maximize / minimize studio
+  `?` / `g?`      Styled interactive help cheat-sheet
+
+Results (`qaero-results`):
+  `1`..`4`  Switch output tab (`Data`, `Explain`, `Messages`, `Runs`)
+  `v`       Toggle live right-hand Record Inspector Drawer (pretty JSONB)
+  `S`       Show Column Quick Stats popup (`min`, `max`, `sum`, `avg`, nulls)
+  `<CR>`    Inspect full cell/record (`Data`), jump to error (`Messages`), or
+            restore a prior execution (`Runs`)
+  `yy`      Copy exact underlying cell value (not truncated display text)
+  `yr`      Copy full row as TSV
+  `n`       Fetch next batch of rows from server
+  `]` / `[` Switch between result sets
+  `s`       Sort loaded rows by column under cursor
+  `f` / `F` Filter loaded rows with SQL predicates (`tier = pro`) or text / clear
+  `t`       Toggle column data types in header
+  `e`       Export results
+  `z` / `Z` Maximize studio / Zoom results pane
+  `?`       Show keymap help
+
+==============================================================================
+5. AZURE POSTGRESQL & TLS                                        *qaero-azure*
+
+Azure Database for PostgreSQL Flexible Server connects through the standard
+PostgreSQL driver using validated TLS (`mode = "verify-full"`):
+>lua
+  azure_dev = {
+    driver = "postgres",
+    host = "myserver.postgres.database.azure.com",
+    port = 5432,
+    database = "application",
+    user = "app_reader",
+    password = { env = "AZURE_PG_PASSWORD" },
+    tls = {
+      mode = "verify-full",
+      -- Optional custom CA bundle if not in the OS trust store:
+      -- ca_cert = "/path/to/DigiCertGlobalRootCA.crt.pem",
+    },
+    environment = "development",
+  }
+<
+Ensure firewall rules, VNet/private endpoints, DNS, and role grants permit
+connectivity from your workstation.
+
+==============================================================================
+6. SECURITY MODEL                                             *qaero-security*
+
+- Credentials are never written to query history, stderr logs, or `:checkhealth`.
+- Each SQL buffer tracks its own explicit connection binding; selecting
+  another connection in the explorer never silently rebinds open SQL buffers.
+- Setting `readonly = true` configures PostgreSQL with
+  `default_transaction_read_only = on` and opens SQLite with `mode=ro` plus
+  `PRAGMA query_only = ON`; always pair this with least-privilege roles or
+  filesystem permissions for production environments.
+- History files are created with `0700` directory and `0600` file permissions
+  and can be disabled per profile (`history = false`).
+
+==============================================================================
+7. TROUBLESHOOTING & HEALTH                                     *qaero-health*
+
+Run `:checkhealth qaero` to verify:
+  - Neovim >= 0.11 compatibility
+  - `qaero-engine` binary availability and version
+  - JSON-RPC 2.0 `engine.initialize` and `engine.ping` handshake
+  - Configured profiles (strictly non-secret summary)
+  - Optional utilities (`go`, `psql`, `pg_dump`, `pg_restore`)
+
+vim:tw=78:ts=8:ft=help:norl:
