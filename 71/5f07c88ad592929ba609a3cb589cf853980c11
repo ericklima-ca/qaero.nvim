@@ -1,0 +1,24 @@
+CHANGELOG.md
+  h_e33e178e7fff6d 5-16
+engine/internal/app/app.go
+  h_e33e178e7fff6d 31
+lua/qaero/build.lua
+  h_e33e178e7fff6d 24
+lua/qaero/rpc/client.lua
+  h_e33e178e7fff6d 300
+scripts/build.ps1
+  h_e33e178e7fff6d 8
+scripts/build.sh
+  h_e33e178e7fff6d 7
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "715f07c88ad592929ba609a3cb589cf853980c11",
+  "prompts": {},
+  "humans": {
+    "h_e33e178e7fff6d": {
+      "author": "ericklima-ca <ericklima.ca@yahoo.com>"
+    }
+  }
+}
