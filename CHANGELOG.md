@@ -2,6 +2,18 @@
 
 All notable user-facing changes to `qaero.nvim` are documented in this file.
 
+## v0.2.1 — Layering, Native Input/Pickers & Minimal Chrome Polish
+
+### Fixes & Layering
+- Fixed floating window z-index layering across the entire workspace so Qaero Studio (`51`–`53`) sits cleanly above LazyVim's `Snacks.explorer` and default floats (`50`), while modals (`60`), menus (`65`), pickers (`80`/`81`), native inputs (`85`), and confirmation dialogs (`90`) stack predictably in front (with notifications `100+` and completion/`which-key` `1000+` unobstructed on top).
+- Added native single-line floating text and masked password input (`ui.components.input()`, `zindex = 85`, `conceallevel = 2`, `concealcursor = "nvic"`, `undolevels = -1`, buffer wiped before close) and replaced all remaining `vim.ui.input` / `vim.ui.select` calls inside Qaero, eliminating dialogs rendering behind modals and the `[Fzf-lua] vim.ui.select already registered` warning.
+- Widened the default Explorer sidebar from `32` to `40` columns (up to `48%` of Studio width), compacted tree indentation to 1 space per depth level, shortened constraint badges (`PRIMARY KEY` → `PK`), added interactive `>`/`<` (`+`/`-`) resizing persisted in workspace state, and added `ui.components.set_right_virt_text()` so right-aligned badges never overwrite field values or column names.
+
+### UI Simplification
+- De-cluttered the Connection Editor modal by removing repeated per-row hints, verbose labels, and duplicate headers/shortcuts, tightening width (`84` → `62`), and using crisp inline `‹ value ›` and `▸` indicators.
+- Simplified SQL Studio chrome by removing stacked duplicate pane footers, idle `Ready` / `[DEVELOPMENT]` / `[studio]` / `Scope:` noise, Explorer's idle filter bar and redundant `(db)`/`[dev]` tags, and `(0)` counts on empty Results tabs; StatusBar now serves as the single quiet contextual shortcut bar.
+- Streamlined Connection Dashboard, Connections Manager, Menus, and confirmation/picker footers.
+
 ## v0.2.0 — UI, UX & Developer Experience Redesign
 
 ### Visual Design System & Accessibility

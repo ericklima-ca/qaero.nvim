@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ENGINE_DIR="${ROOT_DIR}/engine"
 BIN_DIR="${ROOT_DIR}/bin"
-VERSION="${QAERO_VERSION:-0.1.0-dev}"
+VERSION="${QAERO_VERSION:-0.2.1}"
 COMMIT="${QAERO_COMMIT:-$(git -C "${ROOT_DIR}" rev-parse --short HEAD 2>/dev/null || echo unknown)}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 

@@ -5,7 +5,7 @@ $EngineDir = Join-Path $RootDir "engine"
 $BinDir = Join-Path $RootDir "bin"
 $OutPath = Join-Path $BinDir "qaero-engine.exe"
 
-$Version = if ($env:QAERO_VERSION) { $env:QAERO_VERSION } else { "0.1.0-dev" }
+$Version = if ($env:QAERO_VERSION) { $env:QAERO_VERSION } else { "0.2.1" }
 $Commit = if ($env:QAERO_COMMIT) {
   $env:QAERO_COMMIT
 } else {

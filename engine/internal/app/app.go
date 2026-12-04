@@ -28,7 +28,7 @@ import (
 
 // Build metadata injected via -ldflags.
 var (
-	Version   = "0.1.0-dev"
+	Version   = "0.2.1"
 	Commit    = "unknown"
 	BuildDate = "unknown"
 )

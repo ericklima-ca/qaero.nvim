@@ -21,7 +21,7 @@ function M.run()
 
   local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
   local out_path = bin_dir .. "/qaero-engine" .. (is_win and ".exe" or "")
-  local version = vim.env.QAERO_VERSION or "0.1.0-dev"
+  local version = vim.env.QAERO_VERSION or "0.2.1"
   local build_date = os.date("!%Y-%m-%dT%H:%M:%SZ")
   local ldflags = string.format(
     "-s -w -X qaero.nvim/engine/internal/app.Version=%s -X qaero.nvim/engine/internal/app.BuildDate=%s",
