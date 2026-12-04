@@ -420,11 +420,15 @@ local function build_output_chrome()
   local pin_cnt = #core_state.list_pins()
   local sep_ch = icons.get("sep")
 
+  local data_lbl = row_cnt > 0 and string.format("1:%s Data (%d)", icons.get("data"), row_cnt) or string.format("1:%s Data", icons.get("data"))
+  local msg_lbl = msg_cnt > 0 and string.format("3:%s Messages (%d)", icons.get("messages"), msg_cnt) or string.format("3:%s Messages", icons.get("messages"))
+  local run_lbl = run_cnt > 0 and string.format("4:%s Runs (%d)", icons.get("runs"), run_cnt) or string.format("4:%s Runs", icons.get("runs"))
+
   local tabs = {
-    { id = "data", label = string.format("1:%s Data (%d)", icons.get("data"), row_cnt) },
+    { id = "data", label = data_lbl },
     { id = "explain", label = string.format("2:%s Explain", icons.get("explain")) },
-    { id = "messages", label = string.format("3:%s Messages (%d)", icons.get("messages"), msg_cnt) },
-    { id = "runs", label = string.format("4:%s Runs (%d)", icons.get("runs"), run_cnt) },
+    { id = "messages", label = msg_lbl },
+    { id = "runs", label = run_lbl },
   }
 
   local title_chunks = { { " ", "Normal" } }
@@ -449,30 +453,23 @@ local function build_output_chrome()
 
   local bw = active_results_win()
   local max_w = (bw and vim.api.nvim_win_is_valid(bw)) and math.max(30, vim.api.nvim_win_get_width(bw) - 2) or 90
-  local hints = {}
+  local badges = {}
   if out.status == "running" or out.status == "streaming" then
-    hints[#hints + 1] = icons.spinner_frames()[1] .. " Running…"
+    badges[#badges + 1] = icons.spinner_frames()[1] .. " Running…"
   elseif rs and rs.filter_text and rs.filter_text ~= "" then
-    hints[#hints + 1] = string.format("Filter [local]: %s (%d/%d) F:Clear", ui_comp.truncate_display(rs.filter_text, 20), #ui.displayed_rows, row_cnt)
+    badges[#badges + 1] = string.format("Filter: %s (%d/%d) F:clear", ui_comp.truncate_display(rs.filter_text, 20), #ui.displayed_rows, row_cnt)
   end
   if rs and rs.truncated then
-    hints[#hints + 1] = "TRUNCATED"
+    badges[#badges + 1] = "TRUNCATED"
   elseif rs and rs.has_more then
-    hints[#hints + 1] = "n:More"
+    badges[#badges + 1] = "n:more"
   end
   if out.active_pin then
-    hints[#hints + 1] = "P:Live/Pins"
+    badges[#badges + 1] = "P:pins"
   end
-  hints[#hints + 1] = { key = "<CR>", label = "Inspect" }
-  hints[#hints + 1] = { key = "y", label = "Copy" }
-  hints[#hints + 1] = { key = "f", label = "Filter" }
-  hints[#hints + 1] = { key = "s", label = "Sort" }
-  hints[#hints + 1] = { key = "c", label = "Cols" }
-  hints[#hints + 1] = { key = "p", label = "Pin" }
-  hints[#hints + 1] = { key = "a", label = "Actions" }
-  hints[#hints + 1] = { key = "?", label = "Help" }
 
-  return title_chunks, ui_comp.format_key_hints(hints, max_w)
+  local footer = (#badges > 0) and ui_comp.format_key_hints(badges, max_w) or ""
+  return title_chunks, footer
 end
 
 local function update_split_winbar()
@@ -1036,16 +1033,16 @@ function M.render()
           action_hint = "Press `3` for full Messages & jump to error position.",
         })
       elseif rs then
-        local msg = rs.command_tag and rs.command_tag ~= "" and (icons.get("ok") .. " Command completed: " .. rs.command_tag)
-          or string.format("%s Command completed (%d rows affected).", icons.get("ok"), rs.rows_affected or 0)
+        local msg = rs.command_tag and rs.command_tag ~= "" and (icons.get("ok") .. " " .. rs.command_tag)
+          or string.format("%s %d rows affected", icons.get("ok"), rs.rows_affected or 0)
         body_lines, body_hls = ui_comp.render_empty_state({
           title = msg,
-          message = "Press `3` to inspect server Messages & Notices.",
+          message = (#(out.messages or {}) > 0) and "Press 3 for messages." or nil,
         })
       else
         body_lines, body_hls = ui_comp.render_empty_state({
-          title = "No query results yet.",
-          message = "Execute a SQL statement (<leader>dq) to display its results here.",
+          title = "No results",
+          message = "<leader>dq to run",
         })
       end
     end
@@ -1602,7 +1599,7 @@ function M.prompt_filter()
   local rs = M.current_result_set()
   if not rs then return end
   ui_comp.input({
-    title = "Local Filter (e.g. tier = pro AND total > 200, or text; empty clears)",
+    title = "Filter (SQL WHERE or text)",
     default = rs.filter_text or "",
   }, function(val)
     if val == nil then return end

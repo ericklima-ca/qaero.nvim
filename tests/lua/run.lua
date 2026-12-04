@@ -342,7 +342,7 @@ test("layered profile store loads user JSON + ephemeral and modal opens/renders 
   assert_true(joined:find("saved_local", 1, true) ~= nil, "modal displays profile name")
   assert_true(joined:find("OS Keychain", 1, true) ~= nil, "modal displays OS Keychain auth")
   assert_true(joined:find("Paste URL / SQLite Path", 1, true) ~= nil, "modal shows URL/SQLite paste button")
-  assert_true(joined:find("Import from Project .env", 1, true) ~= nil, "modal shows .env import button")
+  assert_true(joined:find("Import from .env", 1, true) ~= nil, "modal shows .env import button")
   vim.api.nvim_win_close(mwin, true)
 
   -- Connections Manager Dashboard renders profiles and quick actions
@@ -352,7 +352,7 @@ test("layered profile store loads user JSON + ephemeral and modal opens/renders 
   assert_true(vim.api.nvim_win_is_valid(cwin), "connections manager floating window opened")
   local clines = table.concat(vim.api.nvim_buf_get_lines(cbuf, 0, -1, false), "\n")
   assert_true(clines:find("saved_local", 1, true) ~= nil, "manager lists saved_local")
-  assert_true(clines:find("Add New Connection", 1, true) ~= nil, "manager displays quick Add button")
+  assert_true(clines:find("New connection", 1, true) ~= nil, "manager displays quick Add button")
   vim.api.nvim_win_close(cwin, true)
 
   -- Styled interactive Command Menu renders categorized actions and runs hotkey callbacks
@@ -361,7 +361,7 @@ test("layered profile store loads user JSON + ephemeral and modal opens/renders 
   assert_true(vim.api.nvim_buf_is_valid(menubuf), "command menu buffer created")
   assert_true(vim.api.nvim_win_is_valid(menuwin), "command menu floating window opened")
   local menulines = table.concat(vim.api.nvim_buf_get_lines(menubuf, 0, -1, false), "\n")
-  assert_true(menulines:find("Manage Connections Dashboard", 1, true) ~= nil, "main menu includes Connections Manager")
+  assert_true(menulines:find("Connections", 1, true) ~= nil, "main menu includes Connections Manager")
   assert_true(menulines:find("Floating Studio & Tabs", 1, true) ~= nil, "main menu has Floating Studio section")
   vim.api.nvim_win_close(menuwin, true)
 
@@ -580,13 +580,13 @@ test("SQLite URL detection, profile prep, modal rendering, and main-schema cmp c
   assert_eq(mut_rep, true, "REPLACE flagged as mutation")
   assert_eq(kw_rep, "REPLACE", "REPLACE keyword")
 
-  -- SQLite modal renders File Path instead of Host/Port/TLS
+  -- SQLite modal renders Path instead of Host/Port/TLS
   local buf, win = modal.open({
     existing = { name = "sq_edit", driver = "sqlite", path = "./app.db", _source = "user" },
   })
   local text = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-  assert_true(text:find("File Path", 1, true) ~= nil, "SQLite modal shows File Path field")
-  assert_true(text:find("TLS Mode", 1, true) == nil, "SQLite modal hides TLS Mode")
+  assert_true(text:find("Path", 1, true) ~= nil, "SQLite modal shows Path field")
+  assert_true(text:find("TLS", 1, true) == nil, "SQLite modal hides TLS")
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end

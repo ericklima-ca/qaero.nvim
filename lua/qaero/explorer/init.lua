@@ -112,23 +112,7 @@ local function build_sidebar_chrome()
   end
   chunks[#chunks + 1] = { " ", "Normal" }
 
-  local hints = state.mode == "catalog"
-      and {
-        { key = "?", label = "Help" },
-        { key = "A", label = "Actions" },
-        { key = "/", label = "Filter" },
-        { key = "</>", label = "Width" },
-        { key = "a", label = "Add" },
-      }
-    or {
-      { key = "<CR>", label = "Open" },
-      { key = "/", label = "Filter" },
-      { key = "f", label = "Star" },
-      { key = "</>", label = "Width" },
-      { key = "?", label = "Help" },
-    }
-  local footer = ui_comp.format_key_hints(hints, win_w - 2)
-  return chunks, footer
+  return chunks, ""
 end
 
 local function node_matches_filter(node, q)
@@ -222,17 +206,12 @@ local function build_catalog_lines(win_w)
 
   if state.filter ~= "" then
     local fline = ui_comp.truncate_display(
-      string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter),
+      string.format(" %s %s  (<BS> clear)", icons.get("search"), state.filter),
       math.max(18, win_w - 1)
     )
     push(fline, nil, "QaeroStatusWarning")
-  else
-    local hint_txt = (win_w >= 34)
-        and string.format(" %s / Filter  ·  f Fuzzy find", icons.get("search"))
-      or string.format(" %s / Filter (f find)", icons.get("search"))
-    push(ui_comp.truncate_display(hint_txt, math.max(18, win_w - 1)), { id = "action:filter", kind = "filter" }, "QaeroHint")
+    push("", nil, nil)
   end
-  push("", nil, nil)
 
   local ps = store.project_status()
   if ps and ps.found and not ps.trusted then
@@ -307,12 +286,13 @@ local function build_catalog_lines(win_w)
         suffix = suffix .. " (" .. db_name .. ")"
       end
       local badges = {}
-      if env ~= "" then
-        local short_env = env == "development" and "dev" or (env == "production" and "PROD" or env)
-        badges[#badges + 1] = "[" .. short_env .. "]"
+      if env:lower() == "production" then
+        badges[#badges + 1] = "PROD"
+      elseif env:lower() == "staging" then
+        badges[#badges + 1] = "staging"
       end
       if ro then
-        badges[#badges + 1] = "[RO]"
+        badges[#badges + 1] = "RO"
       end
       if #badges > 0 then
         right_meta = table.concat(badges, " ")
@@ -334,7 +314,6 @@ local function build_catalog_lines(win_w)
         glyph_str = icons.get("disconnected") .. " "
       end
     elseif node.kind == "database" then
-      suffix = " (db)"
       hl = "QaeroBreadcrumb"
     elseif node.kind == "schema" then
       hl = "QaeroTreeSchema"
@@ -457,13 +436,10 @@ local function build_history_lines(entries, is_saved, win_w)
     end
   end
 
-  local filter_prompt = is_saved and "/ Filter saved..." or "/ Search history..."
   if state.filter ~= "" then
-    push(ui_comp.truncate_display(string.format(" %s Filter: %s  (<BS> clear)", icons.get("search"), state.filter), math.max(18, win_w - 1)), nil, "QaeroStatusWarning")
-  else
-    push(ui_comp.truncate_display(string.format(" %s %s", icons.get("search"), filter_prompt), math.max(18, win_w - 1)), { kind = "filter" }, "QaeroHint")
+    push(ui_comp.truncate_display(string.format(" %s %s  (<BS> clear)", icons.get("search"), state.filter), math.max(18, win_w - 1)), nil, "QaeroStatusWarning")
+    push("", nil, nil)
   end
-  push("", nil, nil)
 
   if state.history_loading then
     local l_lines, l_hls = ui_comp.render_loading_state({ label = "Loading queries...", indent = " " })

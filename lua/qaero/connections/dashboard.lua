@@ -289,11 +289,11 @@ function M.open(opts)
     push("")
     push("  ACTIONS", "QaeroSection")
     local quick_actions = {
-      { key = "n", label = "New connection", desc = "Wizard / URL / .env", kind = "new", hl = "QaeroConnectionActive" },
-      { key = "w", label = "Restore workspace", desc = "Open SQL Studio", kind = "workspace" },
-      { key = "c", label = "Manage connections", desc = "Edit / Test / Delete", kind = "manage" },
-      { key = "h", label = "Recent queries", desc = "Search history", kind = "history" },
-      { key = "d", label = "Diagnostics", desc = ":checkhealth qaero", kind = "diagnostics" },
+      { key = "n", label = "New connection", kind = "new", hl = "QaeroConnectionActive" },
+      { key = "w", label = "Restore workspace", kind = "workspace" },
+      { key = "c", label = "Manage connections", kind = "manage" },
+      { key = "h", label = "Query history", kind = "history" },
+      { key = "d", label = "Diagnostics", kind = "diagnostics" },
     }
     for _, qa in ipairs(quick_actions) do
       local lnum = #lines
@@ -305,7 +305,6 @@ function M.open(opts)
       if qa.hl then
         hls[#hls + 1] = { line = lnum, col_start = 7, col_end = #line, hl = qa.hl }
       end
-      virt_texts[#virt_texts + 1] = { line = lnum, text = qa.desc .. "  ", hl = "QaeroHint" }
     end
 
     if status_line and status_line ~= "" then
@@ -414,8 +413,6 @@ function M.open(opts)
     footer = ui_comp.format_key_hints({
       { key = "<CR>/1-9", label = "Connect" },
       { key = "f", label = "Star" },
-      { key = "t", label = "Test" },
-      { key = "a", label = "Actions" },
       { key = "?", label = "Help" },
       { key = "q", label = "Close" },
     }, width - 2),

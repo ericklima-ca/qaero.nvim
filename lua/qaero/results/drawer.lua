@@ -300,19 +300,8 @@ local function build_chrome()
   end
   chunks[#chunks + 1] = { " ", "Normal" }
 
-  local dw = layout.get_win("drawer")
-  local max_w = (dw and vim.api.nvim_win_is_valid(dw)) and math.max(24, vim.api.nvim_win_get_width(dw) - 2) or 46
-  local hints = {
-    { key = "h/l", label = "Rec" },
-    { key = "y", label = "Copy" },
-    { key = "/", label = "Find" },
-    { key = "?", label = "Help" },
-    { key = "q", label = "Close" },
-  }
-  if #state.fk_stack > 0 then
-    table.insert(hints, 1, { key = "<C-o>", label = "Back" })
-  end
-  return chunks, ui_comp.format_key_hints(hints, max_w)
+  local footer = (#state.fk_stack > 0) and " <C-o> Back " or ""
+  return chunks, footer
 end
 
 ---Follow a foreign key relationship on the cursor line (supports composite keys; never guesses!).

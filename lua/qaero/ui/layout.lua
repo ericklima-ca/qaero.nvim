@@ -53,12 +53,12 @@ local ui = {
     compare_b = nil,
   },
   chrome = {
-    sidebar = { title = " Explorer ", footer = " ? Help · a Actions · / Search " },
-    editor = { title = " SQL ", footer = " <leader>dq Run · <M-h/l> Tabs · <M-d> Hide " },
-    results = { title = " Results ", footer = " Enter Inspect · y Copy · f Filter · s Sort · a Actions " },
-    drawer = { title = " Inspector ", footer = " 1-3 Mode · h/l Record · y Copy · q Close " },
-    compare_a = { title = " Result A ", footer = " <C-l> Result B · q Close " },
-    compare_b = { title = " Result B ", footer = " <C-h> Result A · q Close " },
+    sidebar = { title = " Explorer ", footer = "" },
+    editor = { title = " SQL ", footer = "" },
+    results = { title = " Results ", footer = "" },
+    drawer = { title = " Inspector ", footer = "" },
+    compare_a = { title = " Result A ", footer = "" },
+    compare_b = { title = " Result B ", footer = "" },
   },
 
   augroup = nil,
@@ -643,7 +643,7 @@ function M.update_header()
     end
   end
 
-  -- Right-hand badges: environment (PROD distinct!), READ ONLY, layout, execution state
+  -- Right-hand badges: surface only safety-critical / non-default context (no idle "Ready" or "[DEVELOPMENT]" noise)
   local right_chunks = {}
   local function push_right(text, hl)
     right_chunks[#right_chunks + 1] = { text, hl }
@@ -652,27 +652,25 @@ function M.update_header()
   local env = (entry and entry.summary and entry.summary.environment) or (cfg and cfg.environment) or ""
   local ro = (entry and entry.summary and entry.summary.readonly) or (cfg and cfg.readonly == true) or false
   if env:lower() == "production" then
-    push_right(" [PRODUCTION] ", "QaeroConnectionProduction")
-  elseif env ~= "" then
-    push_right(" [" .. env:upper() .. "] ", "QaeroHint")
+    push_right(" [PROD] ", "QaeroConnectionProduction")
+  elseif env:lower() == "staging" then
+    push_right(" staging ", "QaeroHint")
   end
   if ro then
-    push_right(" [READ ONLY] ", "QaeroConnectionReadOnly")
+    push_right(" [RO] ", "QaeroConnectionReadOnly")
   end
 
   local exec_st = (st.status and st.status.execution_state) or "Ready"
-  local exec_hl = "QaeroHint"
   if exec_st == "Running…" or exec_st == "Streaming…" or exec_st == "Connecting…" then
-    exec_hl = "QaeroStatusRunning"
-  elseif exec_st == "Completed" then
-    exec_hl = "QaeroStatusSuccess"
+    push_right(" " .. exec_st .. " ", "QaeroStatusRunning")
   elseif exec_st == "Failed" then
-    exec_hl = "QaeroStatusError"
+    push_right(" Failed ", "QaeroStatusError")
   elseif exec_st == "Canceled" or exec_st == "Canceling…" then
-    exec_hl = "QaeroStatusWarning"
+    push_right(" " .. exec_st .. " ", "QaeroStatusWarning")
   end
-  push_right(" " .. exec_st .. " ", exec_hl)
-  push_right("[" .. st.layout .. "] ", "QaeroMuted")
+  if st.layout and st.layout ~= "studio" then
+    push_right("[" .. st.layout .. "] ", "QaeroMuted")
+  end
 
   local left_str_parts = {}
   for _, c in ipairs(left_chunks) do
@@ -749,7 +747,7 @@ function M.update_statusbar()
     left_chunks[#left_chunks + 1] = { text, hl or "QaeroStatusBar" }
   end
 
-  -- Execution status + counts
+  -- Execution status + metrics (quiet when idle; omit redundant "Ready" / "Scope:" filler)
   local exec_st = s.execution_state or "Ready"
   if exec_st == "Running…" or exec_st == "Streaming…" or exec_st == "Connecting…" then
     local frames = icons.spinner_frames()
@@ -762,56 +760,63 @@ function M.update_statusbar()
   elseif s.fetched_rows ~= nil then
     local row_txt
     if s.displayed_rows ~= nil and s.displayed_rows ~= s.fetched_rows then
-      row_txt = string.format("%s %d/%d rows shown", icons.get("ok"), s.displayed_rows, s.fetched_rows)
+      row_txt = string.format("%s %d/%d rows", icons.get("ok"), s.displayed_rows, s.fetched_rows)
     else
-      row_txt = string.format("%s %d rows fetched", icons.get("ok"), s.fetched_rows)
+      row_txt = string.format("%s %d rows", icons.get("ok"), s.fetched_rows)
     end
     add(row_txt, "QaeroStatusSuccess")
   elseif s.affected_rows ~= nil then
     add(string.format("%s %d affected", icons.get("ok"), s.affected_rows), "QaeroStatusSuccess")
-  else
-    add(icons.get("ok") .. " " .. exec_st, "QaeroHint")
   end
 
   if s.duration_ms ~= nil then
     add(string.format("%d ms", s.duration_ms), "QaeroHint")
   end
   if s.truncated then
-    add("[TRUNCATED]", "QaeroStatusWarning")
+    add("TRUNCATED", "QaeroStatusWarning")
   elseif s.has_more then
-    add("[more: n]", "QaeroAccent")
+    add("n:more", "QaeroAccent")
   end
   if s.pinned_label and s.pinned_label ~= "" then
-    add(icons.get("pin") .. " " .. s.pinned_label .. " [snapshot]", "QaeroAccent")
+    add(icons.get("pin") .. " " .. s.pinned_label, "QaeroAccent")
   end
   if s.filter_text and s.filter_text ~= "" then
     local tag = ui_comp.truncate_display(s.filter_text, 22)
-    add(string.format("Filter: %s [%s]", tag, s.filter_scope or "local"), "QaeroStatusWarning")
+    add("Filter: " .. tag, "QaeroStatusWarning")
   end
   if s.sort_desc and s.sort_desc ~= "" then
     add("Sort: " .. s.sort_desc, "QaeroAccent")
   end
   if st.active_pane == "results" and s.cell_row and s.cell_col then
-    local cell_lbl = string.format("Cell %d:%d", s.cell_row, s.cell_col)
+    local cell_lbl = string.format("%d:%d", s.cell_row, s.cell_col)
     if s.col_name and s.col_name ~= "" then
-      cell_lbl = cell_lbl .. " (" .. ui_comp.truncate_display(s.col_name, 16) .. ")"
+      cell_lbl = cell_lbl .. " " .. ui_comp.truncate_display(s.col_name, 16)
     end
     add(cell_lbl, "QaeroTitle")
   end
   if s.selection_desc and s.selection_desc ~= "" then
     add(s.selection_desc, "QaeroKeycap")
   end
-  if st.active_pane == "editor" and s.exec_scope then
-    add("Scope: " .. s.exec_scope, "QaeroHint")
+  if #left_chunks == 1 then
+    local tabs_mod = package.loaded["qaero.editor.tabs"]
+    local cur_tab = tabs_mod and tabs_mod.current() or nil
+    local lim = cur_tab and cur_tab.limit or (config.options.results and config.options.results.max_rows) or 1000
+    add(string.format("limit %d", lim), "QaeroMuted")
   end
 
   local right_str
   if st.active_pane == "editor" then
-    right_str = " <leader>dq Run · :QaeroActions · <M-d> Hide "
+    right_str = " <leader>dq Run · <M-h/l> Tabs · ? Help "
+  elseif st.active_pane == "sidebar" then
+    right_str = " <CR> Open · / Filter · </> Width · ? Help "
   elseif st.active_pane == "results" then
-    right_str = " ? Help · a Actions · <M-d> Hide "
+    right_str = " <CR> Inspect · f Filter · y Copy · ? Help "
+  elseif st.active_pane == "drawer" then
+    right_str = " h/l Row · y Copy · ? Help · q Close "
+  elseif st.active_pane == "compare_a" or st.active_pane == "compare_b" then
+    right_str = " <C-h/l> Switch · P Pins · q Exit "
   else
-    right_str = " ? Help · a Actions · q Hide "
+    right_str = " ? Help · <M-d> Hide "
   end
 
   local left_parts = {}

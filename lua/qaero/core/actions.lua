@@ -1050,7 +1050,7 @@ function M.show_help(pane, ctx)
   }
 
   local title_pane = target_pane:sub(1, 1):upper() .. target_pane:sub(2)
-  require("qaero.ui.menu").show_help(title_pane .. " Help", sections, "Generated dynamically from active actions · <CR> runs available action")
+  require("qaero.ui.menu").show_help(title_pane .. " Help", sections)
 end
 
 ---Reset registry (for unit tests).

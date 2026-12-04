@@ -277,7 +277,7 @@ function M.open(opts)
     zindex = 65,
     title = " " .. (opts.title or "Qaero") .. " ",
     title_pos = "center",
-    footer = " " .. (opts.footer or "<CR> Run  ·  j/k Move  ·  / Filter  ·  q Close") .. " ",
+    footer = " " .. (opts.footer or "<CR> Run · / Filter · q Close") .. " ",
     footer_pos = "center",
   }
 
@@ -355,7 +355,7 @@ function M.open_actions(title, items, subtitle)
     subtitle = subtitle,
     width = 58,
     bind_hotkeys = true,
-    footer = "<CR> or hotkey to run  ·  q Close",
+    footer = "<CR> Run · q Close",
     sections = {
       { title = "Actions", items = items },
     },
@@ -369,10 +369,10 @@ end
 function M.show_help(title, sections, subtitle)
   return M.open({
     title = title,
-    subtitle = subtitle or "Press <CR> on any action to execute it, or press its key directly.",
-    width = 68,
+    subtitle = subtitle,
+    width = 64,
     bind_hotkeys = true,
-    footer = "<CR> Run action  ·  / Filter  ·  q / <Esc> Close",
+    footer = "<CR> Run · / Filter · q Close",
     sections = sections,
   })
 end
@@ -396,7 +396,7 @@ function M.open_main_menu()
   local conn_items = {
     {
       key = "c",
-      label = "Manage Connections Dashboard",
+      label = "Connections",
       desc = ":QaeroConnections",
       hl = "QaeroConnected",
       action = function()
@@ -405,7 +405,7 @@ function M.open_main_menu()
     },
     {
       key = "a",
-      label = "Add New Connection (Modal / URL / .env)",
+      label = "New connection",
       desc = ":QaeroAddConnection",
       action = function()
         connections.add_interactive({ bind_buf = (vim.bo[cur_buf].filetype == "sql") and cur_buf or nil })
@@ -413,7 +413,7 @@ function M.open_main_menu()
     },
     {
       key = "e",
-      label = "Edit Existing Connection",
+      label = "Edit connection",
       desc = ":QaeroEditConnection",
       action = function()
         connections.edit_interactive()
@@ -421,8 +421,8 @@ function M.open_main_menu()
     },
     {
       key = "u",
-      label = "Quick-Connect URL / SQLite File (Session Only)",
-      desc = "Ephemeral",
+      label = "Quick-connect URL",
+      desc = "ephemeral",
       action = function()
         require("qaero.connections.manager").quick_connect_prompt(cur_buf)
       end,

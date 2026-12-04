@@ -447,19 +447,7 @@ function M.build_editor_chrome()
   end
   chunks[#chunks + 1] = { " " .. icons.get("plus") .. " ", "QaeroHint" }
 
-  local active = M.current()
-  local ctx = active and connections.format_context(active.buf) or "[No DB]"
-  local lim = active and active.limit or (config.options.results.max_rows or 10000)
-
-  local footer = ui_comp.format_key_hints({
-    icons.get("connection") .. " " .. ctx,
-    string.format("limit:%d", lim),
-    "<leader>dq Run",
-    "<leader>dp Explain",
-    "<M-h/l> Tabs",
-    "<leader>d: Actions",
-  }, max_w)
-  return chunks, footer
+  return chunks, ""
 end
 
 ---Refresh the Studio Editor border title/footer chrome and Workspace Header.
@@ -470,6 +458,7 @@ function M.update_chrome()
   local title_chunks, footer = M.build_editor_chrome()
   layout.set_chrome("editor", title_chunks, footer)
   layout.update_header()
+  layout.update_statusbar()
 end
 
 connections.on_change(function()

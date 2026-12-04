@@ -166,8 +166,7 @@ function M.select_native(items, opts, on_choice)
     zindex = 80,
     footer = ui_comp.format_key_hints({
       { key = "<CR>", label = "Select" },
-      { key = "<C-j/k>", label = "Move" },
-      { key = "<Esc>", label = "Close" },
+      { key = "<Esc>", label = "Cancel" },
     }, width - 2),
     footer_pos = "center",
   })

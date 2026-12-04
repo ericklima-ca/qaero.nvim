@@ -470,7 +470,7 @@ function M.confirm(opts, cb)
     zindex = 90,
     title = " " .. M.sanitize_line(opts.title or "Confirm") .. " ",
     title_pos = "center",
-    footer = " h/l Switch · <CR> Select · y/n · <Esc> Cancel ",
+    footer = " y Confirm · n Cancel ",
     footer_pos = "center",
   })
   vim.wo[win].wrap = true

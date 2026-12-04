@@ -90,7 +90,7 @@ function M.quick_connect_prompt(bind_buf, cb)
   end
 
   ui_comp.input({
-    title = "Quick-connect URL or SQLite path (postgres://, sqlite://, ./app.db, :memory:)",
+    title = "Quick-connect URL or SQLite path",
     default = default_url,
   }, function(raw)
     if not raw or vim.trim(raw) == "" then
@@ -126,7 +126,7 @@ function M.open(opts)
   local status_hl = "QaeroHint"
   local test_results = {} -- profile_name -> { text, hl }
 
-  local width = math.min(math.floor(vim.o.columns * 0.86), 88)
+  local width = math.min(math.floor(vim.o.columns * 0.80), 74)
 
   local function close_win()
     if win and vim.api.nvim_win_is_valid(win) then
@@ -157,18 +157,13 @@ function M.open(opts)
       return lnum
     end
 
-    local kc = store.keychain_info()
-    local kc_str = kc.available and ("Keychain: " .. kc.backend) or "Keychain: unavailable"
-    push(string.format("  %s  ·  Store: %s", kc_str, store.user_store_path()), "QaeroHint")
-
     local ps = store.project_status()
     if ps and ps.found and not ps.trusted then
       push("")
       local lnum = #lines
       local txt = string.format(
-        "  ⚠ Project .qaero.json found (%d profile(s): %s) — press [T] or <CR> to trust",
-        #(ps.profile_names or {}),
-        table.concat(ps.profile_names or {}, ", ")
+        "  ⚠ Untrusted .qaero.json (%d) — press T to trust",
+        #(ps.profile_names or {})
       )
       lines[#lines + 1] = txt
       hls[#hls + 1] = { line = lnum, col_start = 0, col_end = #txt, hl = "QaeroUncertain" }
@@ -177,13 +172,13 @@ function M.open(opts)
     end
 
     push("")
-    push("  Saved & Configured Profiles", "QaeroSection")
+    push("  Connections", "QaeroSection")
 
     local all = store.get_all()
     local names = store.list_names()
 
     if #names == 0 then
-      push("    (No connections registered yet — press [a] to add one, or [u] to quick-connect a URL)", "Comment")
+      push("    No connections yet. Press a to add.", "Comment")
     else
       for _, name in ipairs(names) do
         local prof = all[name] or {}
@@ -198,23 +193,24 @@ function M.open(opts)
           dot_hl = "QaeroUncertain"
         end
 
-        local env = (prof.environment and prof.environment ~= "") and prof.environment:upper() or "DEV"
+        local env = (prof.environment and prof.environment ~= "") and prof.environment:lower() or ""
+        local env_tag = (env == "production") and " [PROD]" or (env == "staging" and " [staging]" or "")
         local ro = prof.readonly and " [RO]" or ""
         local target = describe_target(prof)
         local auth = describe_auth_short(prof)
         local src = prof._source or "config"
 
-        local line = string.format("    %s %-18s  %-28s  [%s]%s", dot, name, target:sub(1, 28), env, ro)
+        local line = string.format("    %s %-16s  %-24s%s%s", dot, ui_comp.truncate_display(name, 16), ui_comp.truncate_display(target, 24), env_tag, ro)
         local lnum = #lines
         lines[#lines + 1] = line
         row_targets[#lines] = { kind = "profile", name = name }
         nav_lines[#nav_lines + 1] = #lines
 
         hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 4 + #dot, hl = dot_hl }
-        if env == "PRODUCTION" then
-          local es = line:find("%[PRODUCTION%]")
+        if env == "production" then
+          local es = line:find("%[PROD%]")
           if es then
-            hls[#hls + 1] = { line = lnum, col_start = es - 1, col_end = es + 11, hl = "QaeroEnvProd" }
+            hls[#hls + 1] = { line = lnum, col_start = es - 1, col_end = es + 5, hl = "QaeroEnvProd" }
           end
         end
 
@@ -229,9 +225,8 @@ function M.open(opts)
     end
 
     push("")
-    push("  Quick Actions", "QaeroSection")
     local add_lnum = #lines
-    local add_txt = "    [a] Add New Connection  (Modal · Paste URL · Import .env)"
+    local add_txt = "    [a] New connection"
     lines[#lines + 1] = add_txt
     row_targets[#lines] = { kind = "add" }
     nav_lines[#nav_lines + 1] = #lines
@@ -239,7 +234,7 @@ function M.open(opts)
     hls[#hls + 1] = { line = add_lnum, col_start = 8, col_end = #add_txt, hl = "QaeroConnected" }
 
     local qc_lnum = #lines
-    local qc_txt = "    [u] Quick-Connect URL / SQLite File  (session only, not saved)"
+    local qc_txt = "    [u] Quick-connect URL"
     lines[#lines + 1] = qc_txt
     row_targets[#lines] = { kind = "quick_url" }
     nav_lines[#nav_lines + 1] = #lines
@@ -517,9 +512,9 @@ function M.open(opts)
     style = "minimal",
     border = theme.border_style(),
     zindex = 60,
-    title = " Qaero Connections ",
+    title = " Connections ",
     title_pos = "center",
-    footer = " <CR> Connect · a Add · e Edit · t Test · D Delete · m Menu · ? Help · q Close ",
+    footer = " <CR> Connect · a Add · e Edit · t Test · D Delete · ? Help ",
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true

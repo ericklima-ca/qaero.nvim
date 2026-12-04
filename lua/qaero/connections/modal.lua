@@ -43,11 +43,11 @@ end
 
 local function scope_label(scope)
   if scope == "user" then
-    return "User store (~/.local/share/qaero/connections.json)"
+    return "User"
   elseif scope == "project" then
-    return "Project file (./.qaero.json)"
+    return "Project (.qaero.json)"
   end
-  return "Session only (ephemeral — not saved)"
+  return "Session only"
 end
 
 local function detect_clipboard_db_url()
@@ -81,24 +81,24 @@ end
 local function describe_secret(auth_mode, form)
   if auth_mode == "keychain" then
     local acct = (form.keychain_account and form.keychain_account ~= "") and form.keychain_account or form.name
-    if form.pending_secret and form.pending_secret ~= "" then
-      return string.format("OS Keychain (%s · ready ●)", acct ~= "" and acct or "<name>")
-    elseif form.has_existing_keychain then
-      return string.format("OS Keychain (%s · stored ●)", acct ~= "" and acct or "<name>")
+    local suffix = (form.pending_secret and form.pending_secret ~= "") and "ready ●"
+      or (form.has_existing_keychain and "stored ●" or "unset")
+    if acct ~= "" then
+      return string.format("OS Keychain (%s · %s)", acct, suffix)
     end
-    return string.format("OS Keychain (%s · <CR> set)", acct ~= "" and acct or "<name>")
+    return string.format("OS Keychain (%s)", suffix)
   elseif auth_mode == "env" then
-    return string.format("Env var ($%s)", form.env_var ~= "" and form.env_var or "<unset>")
+    return string.format("Env ($%s)", form.env_var ~= "" and form.env_var or "unset")
   elseif auth_mode == "dotenv" then
     return string.format(
-      ".env (%s :: %s)",
+      ".env (%s:%s)",
       form.dotenv_file ~= "" and form.dotenv_file or ".env",
-      form.dotenv_key ~= "" and form.dotenv_key or "<key>"
+      form.dotenv_key ~= "" and form.dotenv_key or "key"
     )
   elseif auth_mode == "prompt" then
-    return "Prompt on connect (inputsecret)"
+    return "Prompt on connect"
   end
-  return "None (passwordless / trust)"
+  return "None"
 end
 
 local function init_form(existing)
@@ -339,58 +339,56 @@ function M.open(opts)
     local is_sq = is_sqlite_driver(form.driver)
     local mode_label
     if is_sq then
-      mode_label = form.mode == "url" and "Connection URL / .env" or "File Path / :memory:"
+      mode_label = form.mode == "url" and "URL" or "File path"
     else
-      mode_label = form.mode == "url" and "Connection URL" or "Structured (Host / Port / DB)"
+      mode_label = form.mode == "url" and "URL" or "Fields"
     end
 
     local conn_fields = {
-      { key = "name", label = "Name", value = form.name ~= "" and form.name or "<required>", kind = "text", hint = "<CR>/i edit" },
-      { key = "driver", label = "Driver", value = is_sq and "sqlite (local file / :memory:)" or "postgres (PostgreSQL)", kind = "cycle", hint = "h/l or <Space> switch" },
-      { key = "mode", label = "Input Mode", value = mode_label, kind = "cycle", hint = "h/l or <Space> toggle" },
+      { key = "name", label = "Name", value = form.name ~= "" and form.name or "<required>", kind = "text" },
+      { key = "driver", label = "Driver", value = is_sq and "SQLite" or "PostgreSQL", kind = "cycle" },
+      { key = "mode", label = "Mode", value = mode_label, kind = "cycle" },
     }
     if form.mode == "structured" then
       if is_sq then
         conn_fields[#conn_fields + 1] = {
           key = "path",
-          label = "File Path",
+          label = "Path",
           value = form.path ~= "" and form.path or "<required>",
           kind = "text",
-          hint = "<CR>/i path or :memory:",
         }
       else
-        conn_fields[#conn_fields + 1] = { key = "host", label = "Host", value = form.host ~= "" and form.host or "<required>", kind = "text", hint = "<CR>/i edit" }
-        conn_fields[#conn_fields + 1] = { key = "port", label = "Port", value = form.port, kind = "text", hint = "<CR>/i edit" }
-        conn_fields[#conn_fields + 1] = { key = "database", label = "Database", value = form.database ~= "" and form.database or "(default)", kind = "text", hint = "<CR>/i edit" }
-        conn_fields[#conn_fields + 1] = { key = "user", label = "User", value = form.user ~= "" and form.user or "(default)", kind = "text", hint = "<CR>/i edit" }
-        conn_fields[#conn_fields + 1] = { key = "auth", label = "Password", value = describe_secret(form.auth_mode, form), kind = "picker", hint = "<CR> choose provider" }
+        conn_fields[#conn_fields + 1] = { key = "host", label = "Host", value = form.host ~= "" and form.host or "<required>", kind = "text" }
+        conn_fields[#conn_fields + 1] = { key = "port", label = "Port", value = form.port, kind = "text" }
+        conn_fields[#conn_fields + 1] = { key = "database", label = "Database", value = form.database ~= "" and form.database or "(default)", kind = "text" }
+        conn_fields[#conn_fields + 1] = { key = "user", label = "User", value = form.user ~= "" and form.user or "(default)", kind = "text" }
+        conn_fields[#conn_fields + 1] = { key = "auth", label = "Password", value = describe_secret(form.auth_mode, form), kind = "picker" }
       end
     else
-      conn_fields[#conn_fields + 1] = { key = "auth", label = "URL Source", value = describe_secret(form.auth_mode, form), kind = "picker", hint = "<CR> choose source" }
+      conn_fields[#conn_fields + 1] = { key = "auth", label = "URL Source", value = describe_secret(form.auth_mode, form), kind = "picker" }
     end
 
     local sec_fields = {}
     if not is_sq then
-      sec_fields[#sec_fields + 1] = { key = "tls_mode", label = "TLS Mode", value = form.tls_mode, kind = "cycle", hint = "h/l cycle" }
+      sec_fields[#sec_fields + 1] = { key = "tls_mode", label = "TLS", value = form.tls_mode, kind = "cycle" }
       if form.tls_mode == "verify-full" or form.tls_mode == "verify-ca" then
         sec_fields[#sec_fields + 1] = {
           key = "ca_cert",
           label = "CA Cert",
           value = form.ca_cert ~= "" and form.ca_cert or "(system roots)",
           kind = "text",
-          hint = "<CR>/i path",
         }
       end
     end
-    sec_fields[#sec_fields + 1] = { key = "environment", label = "Environment", value = form.environment, kind = "cycle", hint = "h/l cycle" }
-    sec_fields[#sec_fields + 1] = { key = "readonly", label = "Read-Only", value = form.readonly and "true [RO]" or "false", kind = "cycle", hint = "<Space> toggle" }
-    sec_fields[#sec_fields + 1] = { key = "history", label = "Query History", value = form.history and "enabled" or "disabled", kind = "cycle", hint = "<Space> toggle" }
-    sec_fields[#sec_fields + 1] = { key = "scope", label = "Save Scope", value = scope_label(form.scope), kind = "cycle", hint = "h/l cycle" }
+    sec_fields[#sec_fields + 1] = { key = "environment", label = "Env", value = form.environment, kind = "cycle" }
+    sec_fields[#sec_fields + 1] = { key = "readonly", label = "Read-only", value = form.readonly and "on (RO)" or "off", kind = "toggle" }
+    sec_fields[#sec_fields + 1] = { key = "history", label = "History", value = form.history and "on" or "off", kind = "toggle" }
+    sec_fields[#sec_fields + 1] = { key = "scope", label = "Save to", value = scope_label(form.scope), kind = "cycle" }
 
     return conn_fields, sec_fields
   end
 
-  local width = math.min(math.floor(vim.o.columns * 0.88), 84)
+  local width = math.min(math.floor(vim.o.columns * 0.78), 62)
 
   local function render()
     if not vim.api.nvim_buf_is_valid(buf) then
@@ -424,68 +422,74 @@ function M.open(opts)
       return lnum
     end
 
-    local function push_action_row(key, hotkey_str, label, hint, hl)
+    local function push_action_row(key, hotkey_str, label, badge, hl)
       local lnum = #lines
-      local hint_str = (hint and hint ~= "") and one_line(hint) or ""
       local prefix = string.format("    [%s] ", hotkey_str)
-      local hint_w = (hint_str ~= "") and (ui_comp.display_width(hint_str) + 4) or 2
-      local max_lbl_w = math.max(16, width - ui_comp.display_width(prefix) - hint_w)
+      local badge_str = (badge and badge ~= "") and one_line(badge) or ""
+      local badge_w = (badge_str ~= "") and (ui_comp.display_width(badge_str) + 4) or 2
+      local max_lbl_w = math.max(16, width - ui_comp.display_width(prefix) - badge_w)
       local clean_lbl = ui_comp.truncate_display(one_line(label), max_lbl_w)
       local text = prefix .. clean_lbl
       lines[#lines + 1] = text
-      row_meta[#lines] = { key = key, kind = "action", hint = hint }
+      row_meta[#lines] = { key = key, kind = "action" }
       nav_lines[#nav_lines + 1] = #lines
       hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 4 + #hotkey_str + 2, hl = "QaeroKeycap" }
       hls[#hls + 1] = { line = lnum, col_start = 4 + #hotkey_str + 3, col_end = #text, hl = hl or "QaeroButton" }
-      if hint_str ~= "" then
-        virt_texts[#virt_texts + 1] = { line = lnum, text = hint_str }
+      if badge_str ~= "" then
+        virt_texts[#virt_texts + 1] = { line = lnum, text = badge_str, hl = "QaeroConnected" }
       end
     end
 
     local function push_field_row(item)
       local lnum = #lines
-      local hint_str = (item.hint and item.hint ~= "") and one_line(item.hint) or ""
-      local hint_w = (hint_str ~= "") and (ui_comp.display_width(hint_str) + 4) or 2
-      local max_val_w = math.max(16, width - 20 - hint_w)
+      local is_cycle = item.kind == "cycle"
+      local is_picker = item.kind == "picker"
+      local extra_w = is_cycle and 4 or (is_picker and 3 or 2)
+      local max_val_w = math.max(16, width - 18 - extra_w)
       local val_str = ui_comp.truncate_display(one_line(item.value), max_val_w)
-      local text = one_line(string.format("    %-14s  %s", item.label, val_str))
+      local display_val = is_cycle and ("‹ " .. val_str .. " ›") or val_str
+      local text = one_line(string.format("    %-12s  %s", item.label, display_val))
       lines[#lines + 1] = text
-      row_meta[#lines] = { key = item.key, kind = item.kind, hint = item.hint }
+      row_meta[#lines] = { key = item.key, kind = (item.kind == "toggle") and "cycle" or item.kind }
       nav_lines[#nav_lines + 1] = #lines
-      hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 18, hl = "QaeroColumnHeader" }
+      hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 16, hl = "QaeroColumnHeader" }
 
-      local val_start = 20
-      if val_str == "<required>" then
-        hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = #text, hl = "QaeroTruncated" }
-      elseif item.key == "environment" and form.environment == "production" then
-        hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = #text, hl = "QaeroEnvProd" }
-      elseif item.key == "readonly" and form.readonly then
-        hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = #text, hl = "QaeroReadOnly" }
-      elseif item.key == "auth" and (form.pending_secret or form.has_existing_keychain) then
-        hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = #text, hl = "QaeroConnected" }
+      local val_start = 18
+      local inner_start = is_cycle and (val_start + #"‹ ") or val_start
+      local inner_end = inner_start + #val_str
+      if is_cycle then
+        hls[#hls + 1] = { line = lnum, col_start = val_start, col_end = inner_start, hl = "QaeroMuted" }
+        hls[#hls + 1] = { line = lnum, col_start = inner_end, col_end = #text, hl = "QaeroMuted" }
       end
 
-      if hint_str ~= "" then
-        virt_texts[#virt_texts + 1] = { line = lnum, text = hint_str }
+      if val_str == "<required>" then
+        hls[#hls + 1] = { line = lnum, col_start = inner_start, col_end = inner_end, hl = "QaeroTruncated" }
+      elseif item.key == "environment" and form.environment == "production" then
+        hls[#hls + 1] = { line = lnum, col_start = inner_start, col_end = inner_end, hl = "QaeroEnvProd" }
+      elseif item.key == "readonly" and form.readonly then
+        hls[#hls + 1] = { line = lnum, col_start = inner_start, col_end = inner_end, hl = "QaeroReadOnly" }
+      elseif item.key == "auth" and (form.pending_secret or form.has_existing_keychain) then
+        hls[#hls + 1] = { line = lnum, col_start = inner_start, col_end = inner_end, hl = "QaeroConnected" }
+      end
+
+      if is_picker then
+        virt_texts[#virt_texts + 1] = { line = lnum, text = "▸", hl = "QaeroMuted" }
       end
     end
 
-    -- Quick Import Section
-    push("  Quick Setup", "QaeroSection")
     if form.clipboard_url then
       push_action_row(
         "action_paste_url",
         "u",
-        "Fill from Clipboard URL  (" .. security.redact(form.clipboard_url):sub(1, 36) .. ")",
-        "detected!",
+        "Fill clipboard URL (" .. security.redact(form.clipboard_url):sub(1, 28) .. ")",
+        "detected",
         "QaeroConnected"
       )
     else
-      push_action_row("action_paste_url", "u", "Paste URL / SQLite Path", "postgres://, sqlite://, .db", "QaeroButton")
+      push_action_row("action_paste_url", "u", "Paste URL / SQLite Path", nil, "QaeroButton")
     end
-    push_action_row("action_import_dotenv", "E", "Import from Project .env", "safe reference only", "QaeroButton")
+    push_action_row("action_import_dotenv", "E", "Import from .env", nil, "QaeroButton")
 
-    -- Connection Fields
     local conn_fields, sec_fields = compute_sections()
     push("")
     push("  Connection", "QaeroSection")
@@ -493,19 +497,16 @@ function M.open(opts)
       push_field_row(item)
     end
 
-    -- Security & Storage Fields
     push("")
-    push("  Security & Storage", "QaeroSection")
+    push("  Options", "QaeroSection")
     for _, item in ipairs(sec_fields) do
       push_field_row(item)
     end
 
-    -- Bottom Action Buttons
     push("")
-    push("  Actions", "QaeroSection")
-    push_action_row("action_test", "t", "Test Connection Live", "checks auth & TLS", "QaeroAccent")
-    local save_label = form.is_edit and "Save Changes" or "Save & Connect"
-    push_action_row("action_save", "s", save_label, "<C-s>", "QaeroConnected")
+    push_action_row("action_test", "t", "Test connection", nil, "QaeroAccent")
+    local save_label = form.is_edit and "Save changes" or "Save & connect"
+    push_action_row("action_save", "s", save_label, nil, "QaeroConnected")
 
     if form.status_line and form.status_line ~= "" then
       push("")
@@ -525,7 +526,7 @@ function M.open(opts)
       pcall(vim.api.nvim_buf_add_highlight, buf, ns, h.hl, h.line, h.col_start, h.col_end)
     end
     for _, vt in ipairs(virt_texts) do
-      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text .. "  ", "QaeroHint", width, 2)
+      ui_comp.set_right_virt_text(buf, ns, vt.line, lines[vt.line + 1] or "", vt.text .. "  ", vt.hl or "QaeroHint", width, 2)
     end
 
     if win and vim.api.nvim_win_is_valid(win) then
@@ -623,7 +624,7 @@ function M.open(opts)
       return
     end
     ui_comp.input({
-      title = "Paste URL or SQLite path (postgres://, sqlite://, ./app.db, :memory:)",
+      title = "Paste URL or SQLite path",
     }, function(raw)
       if not raw or vim.trim(raw) == "" then
         return
@@ -654,7 +655,7 @@ function M.open(opts)
       end
 
       picker.select_native(cands, {
-        title = "Import from .env (saves safe reference only)",
+        title = "Import from .env",
         width = math.min(math.max(width, 64), math.floor(vim.o.columns * 0.86)),
         format_item = function(c)
           local drv_tag = (c.driver and c.driver ~= "") and ("[" .. c.driver .. "] ") or ""
@@ -802,19 +803,19 @@ function M.open(opts)
     if kc.available then
       choices[#choices + 1] = {
         id = "keychain",
-        label = string.format("OS Keychain (%s) — recommended, zero plaintext", kc.backend),
+        label = string.format("OS Keychain (%s)", kc.backend),
       }
     end
-    choices[#choices + 1] = { id = "env", label = "Environment variable ({ env = 'VAR' })" }
-    choices[#choices + 1] = { id = "dotenv", label = "Project .env file reference ({ dotenv = '.env', key = '...' })" }
-    choices[#choices + 1] = { id = "prompt", label = "Prompt on connect (inputsecret, never saved)" }
+    choices[#choices + 1] = { id = "env", label = "Environment variable ($VAR)" }
+    choices[#choices + 1] = { id = "dotenv", label = "Project .env reference" }
+    choices[#choices + 1] = { id = "prompt", label = "Prompt on connect" }
     if form.mode == "structured" then
-      choices[#choices + 1] = { id = "none", label = "No password (trust / peer auth)" }
+      choices[#choices + 1] = { id = "none", label = "None" }
     end
 
     picker.select_native(choices, {
-      title = form.mode == "url" and "Select URL Secret Source" or "Select Password Source",
-      width = math.min(width, 72),
+      title = form.mode == "url" and "URL Secret Source" or "Password Source",
+      width = math.min(width, 54),
       format_item = function(c)
         return c.label
       end,
@@ -824,9 +825,9 @@ function M.open(opts)
       end
       form.auth_mode = chosen.id
       if chosen.id == "keychain" then
-        local label = form.mode == "url" and "connection URL" or "password"
+        local label = form.mode == "url" and "URL" or "Password"
         ui_comp.input({
-          title = string.format("Enter %s for OS Keychain (empty keeps existing)", label),
+          title = label .. " (OS Keychain)",
           secret = true,
         }, function(sec)
           if sec and sec ~= "" then
@@ -989,8 +990,8 @@ function M.open(opts)
     })
   end
 
-  local title = form.is_edit and (" Edit Connection: " .. form.name .. " ") or " New Database Connection "
-  local init_h = 22
+  local title = form.is_edit and (" Edit: " .. form.name .. " ") or " New Connection "
+  local init_h = 20
   win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
     width = width,
@@ -1002,7 +1003,7 @@ function M.open(opts)
     zindex = 60,
     title = title,
     title_pos = "center",
-    footer = " <CR>/i Edit · h/l Cycle · u URL · E .env · t Test · s Save · ? Help ",
+    footer = " <CR> Edit · h/l Cycle · ? Help · q Close ",
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
