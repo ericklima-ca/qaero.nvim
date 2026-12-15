@@ -2,7 +2,7 @@
 
 All notable user-facing changes to `qaero.nvim` are documented in this file.
 
-## Unreleased
+## v0.3.0 — Streamlined 7-Command Surface & Unified Action Registry
 
 ### Breaking Changes
 - Reduced the public Ex command surface from 38 commands to 7 (`:Qaero`, `:QaeroActions`, `:QaeroConnect [target]`, `:QaeroQuery [all]`, `:QaeroExplain[!]`, `:QaeroCancel`, `:QaeroBuild`) by hard-removing 31 redundant workspace, tab, connection, and results Ex commands in favor of the unified Action Palette and contextual keymaps.

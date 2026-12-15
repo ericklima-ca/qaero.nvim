@@ -297,7 +297,7 @@ function M.ensure_started(cb)
   local eng_cfg = config.options.engine or {}
   local init_params = {
     client_name = "qaero.nvim",
-    client_version = "0.2.1",
+    client_version = "0.3.0",
     protocol_version = "1.0",
     data_dir = eng_cfg.data_dir,
     history = {
