@@ -2,6 +2,20 @@
 
 All notable user-facing changes to `qaero.nvim` are documented in this file.
 
+## Unreleased
+
+### Breaking Changes
+- Reduced the public Ex command surface from 38 commands to 7 (`:Qaero`, `:QaeroActions`, `:QaeroConnect [target]`, `:QaeroQuery [all]`, `:QaeroExplain[!]`, `:QaeroCancel`, `:QaeroBuild`) by hard-removing 31 redundant workspace, tab, connection, and results Ex commands in favor of the unified Action Palette and contextual keymaps.
+- Consolidated full-buffer execution into `:QaeroQuery all` (with explicit validation rejecting unknown arguments or combining `all` with a visual range).
+- Retired the standalone main command menu (`qaero.ui.menu.open_main_menu()`); `require("qaero").menu()` now opens the Contextual Action Palette (`qaero.actions.open()`).
+
+### Action Registry, Keymaps & Reliability
+- Completed unified Action Registry coverage (`workspace.open_file`, `editor.open_scratch`, `results.open`, `connection.quick_connect`, `connection.delete`, `connection.trust_project`), separated Studio `tab.new` from standalone `editor.open_scratch`, and decoupled connection actions from `commands.dispatch`.
+- Preserved originating buffer, window, cursor, tab, profile, and explorer node context when executing actions from the Action Palette.
+- Hardened project `.qaero.json` trust flow to always synchronize for the current directory before approval and surface sync errors explicitly.
+- Updated opt-in `ui.keymaps` to preserve pre-existing user mappings and disabled entries (`false`), and updated Contextual Help (`?`) and the Action Palette to reflect effective active shortcuts rather than hardcoded defaults.
+- Standardized contextual shortcuts (`<leader>dN` in Studio SQL tabs, `A` in Connections Manager, `m` in Record Inspector) and reorganized documentation around workflows.
+
 ## v0.2.1 — Layering, Native Input/Pickers & Minimal Chrome Polish
 
 ### Fixes & Layering

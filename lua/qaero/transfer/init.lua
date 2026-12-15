@@ -189,7 +189,7 @@ function M.export_stream(format, file_path, cb)
   end)
 end
 
----Interactive :QaeroExport flow that distinguishes loaded rows vs full streaming export.
+---Interactive export flow that distinguishes loaded rows vs full streaming export.
 ---@param format_arg string|nil
 function M.export_interactive(format_arg)
   local rs = results.current_result_set()

@@ -210,14 +210,39 @@ function M.toggle_zoom(pane)
   layout.toggle_zoom_pane(pane)
 end
 
----Open the currently edited `.sql` file directly inside a Studio tab.
-function M.open_current_file()
-  local path = vim.api.nvim_buf_get_name(0)
-  if path == "" or vim.startswith(path, "qaero://") then
-    M.open()
-    return
+---Check whether `buf` is a real file-backed SQL file or SQL buffer eligible to open in Studio.
+---@param buf integer|nil
+---@return boolean
+function M.is_sql_file_buffer(buf)
+  local target = (buf == nil or buf == 0) and vim.api.nvim_get_current_buf() or buf
+  if not target or not vim.api.nvim_buf_is_valid(target) then
+    return false
   end
+  if vim.bo[target].buftype ~= "" then
+    return false
+  end
+  local path = vim.api.nvim_buf_get_name(target)
+  if path == "" or vim.startswith(path, "qaero://") then
+    return false
+  end
+  if vim.bo[target].filetype == "sql" then
+    return true
+  end
+  return path:lower():match("%.sql$") ~= nil
+end
+
+---Open the currently edited (or specified) file-backed SQL buffer directly inside a Studio tab.
+---@param buf integer|nil
+---@return boolean
+function M.open_current_file(buf)
+  local target = (buf == nil or buf == 0) and vim.api.nvim_get_current_buf() or buf
+  if not M.is_sql_file_buffer(target) then
+    vim.notify("Qaero: Focus a file-backed SQL buffer (.sql) to open it in Studio.", vim.log.levels.WARN)
+    return false
+  end
+  local path = vim.api.nvim_buf_get_name(target)
   M.open({ open_file = path, focus = "editor" })
+  return true
 end
 
 ---Reset workspace orchestrator flag (for unit tests).

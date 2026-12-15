@@ -90,6 +90,8 @@ M.defaults = {
 
 M.options = vim.deepcopy(M.defaults)
 M._configured = false
+M._effective_keymaps = {}
+M._installed_keymaps = {}
 
 ---Return the root directory of qaero.nvim on disk.
 ---@return string
@@ -224,39 +226,211 @@ function M.validate(opts)
   return warnings
 end
 
+---Declarative specifications for opt-in global keymaps (`ui.keymaps = true` or table).
+M.KEYMAP_SPECS = {
+  toggle = {
+    lhs = "<leader>dd",
+    rhs = "<cmd>Qaero<cr>",
+    desc = "Qaero: Toggle workspace",
+    cmd = "qaero",
+  },
+  actions = {
+    lhs = "<leader>d:",
+    rhs = "<cmd>QaeroActions<cr>",
+    desc = "Qaero: Action palette",
+    cmd = "qaeroactions",
+  },
+  connect = {
+    lhs = "<leader>dc",
+    rhs = "<cmd>QaeroConnect<cr>",
+    desc = "Qaero: Connect profile",
+    cmd = "qaeroconnect",
+  },
+  query = {
+    lhs = "<leader>dq",
+    rhs = "<cmd>QaeroQuery<cr>",
+    v_rhs = ":QaeroQuery<cr>",
+    desc = "Qaero: Run query",
+    cmd = "qaeroquery",
+  },
+  query_all = {
+    lhs = "<leader>da",
+    rhs = "<cmd>QaeroQuery all<cr>",
+    desc = "Qaero: Run complete SQL buffer",
+    cmd = "qaeroquery all",
+  },
+  scratch = {
+    lhs = "<leader>dn",
+    rhs = function()
+      require("qaero.core.actions").execute("editor.open_scratch")
+    end,
+    desc = "Qaero: Open standalone SQL scratchpad",
+  },
+  explorer = {
+    lhs = "<leader>ds",
+    rhs = function()
+      require("qaero.core.actions").execute("workspace.toggle_explorer")
+    end,
+    desc = "Qaero: Toggle database explorer",
+  },
+  find_table = {
+    lhs = "<leader>dt",
+    rhs = function()
+      require("qaero.core.actions").execute("explorer.search")
+    end,
+    desc = "Qaero: Find table",
+  },
+  results = {
+    lhs = "<leader>dr",
+    rhs = function()
+      require("qaero.core.actions").execute("results.open")
+    end,
+    desc = "Qaero: Focus results",
+  },
+  history = {
+    lhs = "<leader>dh",
+    rhs = function()
+      require("qaero.core.actions").execute("app.history")
+    end,
+    desc = "Qaero: Search history",
+  },
+  export = {
+    lhs = "<leader>de",
+    rhs = function()
+      require("qaero.core.actions").execute("results.export")
+    end,
+    desc = "Qaero: Export results",
+  },
+  explain = {
+    lhs = "<leader>dp",
+    rhs = "<cmd>QaeroExplain<cr>",
+    v_rhs = ":QaeroExplain<cr>",
+    desc = "Qaero: Explain query",
+    cmd = "qaeroexplain",
+  },
+  cancel = {
+    lhs = "<leader>dx",
+    rhs = "<cmd>QaeroCancel<cr>",
+    desc = "Qaero: Cancel active operation",
+    cmd = "qaerocancel",
+  },
+}
+
+local function normalize_ex_rhs(rhs)
+  if type(rhs) ~= "string" then
+    return nil
+  end
+  local s = rhs:lower()
+  s = s:gsub("^<cmd>", ""):gsub("^:", "")
+  s = s:gsub("<cr>$", "")
+  s = vim.trim(s):gsub("%s+", " ")
+  return s
+end
+
+local function is_qaero_mapping(map_dict)
+  if type(map_dict) ~= "table" or vim.tbl_isempty(map_dict) then
+    return false
+  end
+  local desc = type(map_dict.desc) == "string" and map_dict.desc:lower() or ""
+  if vim.startswith(desc, "qaero") then
+    return true
+  end
+  local norm = normalize_ex_rhs(map_dict.rhs)
+  if norm and vim.startswith(norm, "qaero") then
+    return true
+  end
+  return false
+end
+
+local function format_display_lhs(lhs)
+  if type(lhs) ~= "string" then
+    return lhs
+  end
+  local leader = vim.g.mapleader
+  if leader == nil then
+    leader = "\\"
+  end
+  if type(leader) == "string" and leader ~= "" then
+    if leader == " " and vim.startswith(lhs, "<Space>") then
+      return "<leader>" .. lhs:sub(8)
+    elseif vim.startswith(lhs, leader) then
+      return "<leader>" .. lhs:sub(#leader + 1)
+    end
+  end
+  return lhs
+end
+
+---Resolve the effective global normal-mode keymap for a logical Qaero keymap name (or Ex command).
+---Respects disabled mappings (`false`/`""`), user-customized `ui.keymaps`, and user-defined global keymaps.
+---@param name string
+---@param cmd_override string|nil
+---@return string|nil
+function M.get_effective_keymap(name, cmd_override)
+  local eff = M._effective_keymaps[name]
+  if eff == false then
+    return nil
+  end
+  if type(eff) == "string" and eff ~= "" then
+    local existing = vim.fn.maparg(eff, "n", false, true)
+    if type(existing) == "table" and not vim.tbl_isempty(existing) then
+      return eff
+    end
+  end
+
+  local spec = M.KEYMAP_SPECS[name]
+  local want_cmd = cmd_override and cmd_override:lower() or (spec and spec.cmd)
+  if not want_cmd then
+    return nil
+  end
+
+  for _, km in ipairs(vim.api.nvim_get_keymap("n")) do
+    if normalize_ex_rhs(km.rhs) == want_cmd then
+      return format_display_lhs(km.lhs)
+    end
+  end
+  return nil
+end
+
 ---Apply optional opt-in global keymaps only when explicitly enabled.
+---Preserves user-defined mappings on default keys and honors disabled (`false`/`""`) entries.
 function M.setup_keymaps()
+  M._effective_keymaps = {}
   local km = M.options.ui and M.options.ui.keymaps
   if not km then
     return
   end
 
-  local defaults = {
-    toggle = { "<leader>dd", "<cmd>Qaero<cr>", "Qaero: Toggle workspace" },
-    connect = { "<leader>dc", "<cmd>QaeroConnect<cr>", "Qaero: Connect profile" },
-    query = { "<leader>dq", "<cmd>QaeroQuery<cr>", "Qaero: Run query", "n", ":QaeroQuery<cr>" },
-    query_all = { "<leader>da", "<cmd>QaeroQueryAll<cr>", "Qaero: Run buffer" },
-    scratch = { "<leader>dn", "<cmd>QaeroScratch<cr>", "Qaero: New SQL scratchpad" },
-    explorer = { "<leader>ds", "<cmd>QaeroExplorer<cr>", "Qaero: Schema explorer" },
-    find_table = { "<leader>dt", "<cmd>QaeroFindTable<cr>", "Qaero: Find table" },
-    results = { "<leader>dr", "<cmd>QaeroResults<cr>", "Qaero: Open results" },
-    history = { "<leader>dh", "<cmd>QaeroHistory<cr>", "Qaero: Search history" },
-    export = { "<leader>de", "<cmd>QaeroExport<cr>", "Qaero: Export results" },
-    explain = { "<leader>dp", "<cmd>QaeroExplain<cr>", "Qaero: Explain query", "n", ":QaeroExplain<cr>" },
-    cancel = { "<leader>dx", "<cmd>QaeroCancel<cr>", "Qaero: Cancel active operation" },
-  }
-
   local custom = type(km) == "table" and km or {}
-  for name, spec in pairs(defaults) do
-    local lhs = custom[name]
-    if lhs == nil then
-      lhs = spec[1]
-    end
-    if lhs and lhs ~= false and lhs ~= "" then
-      local modes = spec[4] or "n"
-      vim.keymap.set(modes, lhs, spec[2], { silent = true, desc = spec[3] })
-      if spec[5] then
-        vim.keymap.set("v", lhs, spec[5], { silent = true, desc = spec[3] })
+  for name, spec in pairs(M.KEYMAP_SPECS) do
+    local custom_val = custom[name]
+    if custom_val == false or custom_val == "" then
+      M._effective_keymaps[name] = false
+    else
+      local is_explicit = type(custom_val) == "string" and custom_val ~= ""
+      local lhs = is_explicit and custom_val or spec.lhs
+
+      local existing_n = vim.fn.maparg(lhs, "n", false, true)
+      local can_bind_n = is_explicit
+        or vim.tbl_isempty(existing_n)
+        or M._installed_keymaps["n:" .. lhs]
+        or is_qaero_mapping(existing_n)
+
+      if can_bind_n then
+        vim.keymap.set("n", lhs, spec.rhs, { silent = true, desc = spec.desc })
+        M._installed_keymaps["n:" .. lhs] = true
+        M._effective_keymaps[name] = lhs
+      end
+
+      if spec.v_rhs then
+        local existing_v = vim.fn.maparg(lhs, "v", false, true)
+        local can_bind_v = is_explicit
+          or vim.tbl_isempty(existing_v)
+          or M._installed_keymaps["v:" .. lhs]
+          or is_qaero_mapping(existing_v)
+        if can_bind_v then
+          vim.keymap.set("v", lhs, spec.v_rhs, { silent = true, desc = spec.desc })
+          M._installed_keymaps["v:" .. lhs] = true
+        end
       end
     end
   end

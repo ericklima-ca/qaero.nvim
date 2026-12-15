@@ -115,93 +115,41 @@ options remain backward compatible.
 ==============================================================================
 3. COMMANDS                                                   *qaero-commands*
 
-                                                                      *:Qaero*
-:Qaero                  Toggle SQL Studio (shows Connection Dashboard on
-                        initial cold start when no connection is active).
+Qaero exposes seven global Ex commands. All contextual, pane-local, tab,
+layout, and connection-management operations live in the Unified Action
+Registry (`:QaeroActions`) and buffer-local keymaps.
 
-                                                             *:QaeroDashboard*
-:QaeroDashboard         Open the compact Connection Dashboard.
+                                                                      *:Qaero*
+:Qaero                  Open or toggle the SQL Studio workspace (shows the
+                        Connection Dashboard on cold start when enabled).
 
                                                                *:QaeroActions*
-:QaeroActions           Open the searchable Contextual Action Palette.
-
-                                                                *:QaeroLayout*
-:QaeroLayout [name]     Switch layout (`studio`, `editor`, `data`,
-                        `side_by_side`, `compare`) or presentation
-                        (`floating`, `docked`). Opens picker if omitted.
-
-                                                                   *:QaeroPin*
-:QaeroPin               Pin the current result set snapshot in memory.
-
-                                                               *:QaeroCompare*
-:QaeroCompare           Compare two pinned result snapshots side-by-side.
-
-                                                               *:QaeroInspect*
-:QaeroInspect           Toggle the Multi-Mode Record Inspector drawer.
-
-                                                              *:QaeroMaximize*
-:QaeroMaximize          Toggle Floating Studio centered vs. maximized.
-
-                                                                  *:QaeroZoom*
-:QaeroZoom [pane]       Zoom/unzoom active pane (`editor`, `results`, `sidebar`).
-
-                                                               *:QaeroSidebar*
-:QaeroSidebar           Toggle the 3-mode Database Explorer sidebar.
-
-                                                              *:QaeroOpenFile*
-:QaeroOpenFile          Open the current `.sql` buffer inside a Studio tab.
-
-                                                                *:QaeroTabNew*
-:QaeroTabNew [name]     Create a new persisted SQL tab. Related commands:
-                        |:QaeroTabNext|, |:QaeroTabPrev|, |:QaeroTabRename|,
-                        |:QaeroTabClose|, |:QaeroTabStar|.
-
-                                                           *:QaeroConnections*
-:QaeroConnections       Open the Connections Manager dashboard.
+:QaeroActions           Open the searchable Contextual Action Palette for the
+                        active pane, preserving originating buffer, cursor,
+                        profile, and explorer node context.
 
                                                                *:QaeroConnect*
-:QaeroConnect [name|url|path]
-                        Connect a profile or quick-connect a `postgres://`,
-                        `sqlite://`, `./app.db`, or `:memory:` target.
-
-                                                         *:QaeroAddConnection*
-:QaeroAddConnection     Open the interactive connection wizard modal.
-                        Related: |:QaeroEditConnection|,
-                        |:QaeroDeleteConnection|, |:QaeroTestConnection|,
-                        |:QaeroDisconnect|, |:QaeroTrustProject|.
+:QaeroConnect [target]  Connect a saved profile or quick-connect a
+                        `postgres://`, `sqlite://`, `./database.db`, or
+                        `:memory:` target. Opens the Connections Manager when
+                        omitted.
 
                                                                  *:QaeroQuery*
-:[range]QaeroQuery      Execute current statement or visual selection.
-                        |:QaeroQueryAll| executes all statements in buffer.
-
-                                                               *:QaeroScratch*
-:QaeroScratch [name]    Open a new `filetype=sql` scratchpad tab.
-
-                                                              *:QaeroExplorer*
-:QaeroExplorer          Toggle Database Explorer sidebar.
-
-                                                             *:QaeroFindTable*
-:QaeroFindTable [pat]   Fuzzy search catalog tables and views.
-
-                                                               *:QaeroResults*
-:QaeroResults           Open or focus the Results pane.
-
-                                                               *:QaeroHistory*
-:QaeroHistory [query]   Search local query history via unified Picker.
-
-                                                                *:QaeroExport*
-:QaeroExport [fmt]      Export loaded rows or stream full query results
-                        (`csv`, `tsv`, `json`, `markdown`).
+:[range]QaeroQuery [all]
+                        Execute the SQL statement under the cursor, a visual
+                        selection (`:'<,'>QaeroQuery`), or the complete SQL
+                        buffer (`:QaeroQuery all`). Combining a range with
+                        `all` or passing an unknown argument is rejected.
 
                                                                *:QaeroExplain*
 :[range]QaeroExplain[!] Show execution plan (`!` runs confirmed
                         `EXPLAIN ANALYZE`).
 
                                                                 *:QaeroCancel*
-:QaeroCancel            Cancel active query or streaming export.
+:QaeroCancel            Cancel the active query or streaming export.
 
                                                                  *:QaeroBuild*
-:QaeroBuild             Build local `qaero-engine` binary cross-platform.
+:QaeroBuild             Build the local `qaero-engine` binary cross-platform.
 
 ==============================================================================
 4. LAYOUTS & PRESENTATIONS                                     *qaero-layouts*
@@ -224,12 +172,20 @@ Supported presentations:
 Studio Navigation & SQL Tabs:
   `<C-h/j/k/l>`       Focus adjacent Studio pane
   `<C-b>`             Toggle Database Explorer
+  `<leader>dN`        Create new persisted Studio SQL tab
   `<M-h>` / `<M-l>`   Previous / next SQL tab (`<leader>d[` / `<leader>d]`)
   `<leader>d<Tab>`    Switch to most recently used SQL tab
   `<leader>d<` / `>`  Move SQL tab left / right
   `<leader>dR` / `dS` Rename / Star active SQL tab
   `<leader>dL` / `dW` Cycle row limit / Close tab (prompts if modified)
   `<leader>d:`        Open Contextual Action Palette (keeps `?` native)
+
+Connections Manager (`qaero-connections`):
+  `<CR>`              Connect / bind selected profile
+  `a` / `e` / `t`     Add / Edit / Test selected profile
+  `x` / `D`           Disconnect / Delete selected profile
+  `u` / `T`           Quick-connect URL / Explicitly trust `.qaero.json`
+  `m` / `A` / `?`     Profile menu / Contextual Action Palette / Help
 
 Database Explorer (`qaero-explorer`):
   `1` / `2` / `3`     Switch `Catalog` / `History` / `Saved` (also `H` / `L`)
@@ -263,7 +219,7 @@ Record Inspector (`qaero-drawer`):
   `y` / `Y`           Copy exact field value / Copy full record as JSON
   `/` / `<BS>`        Search fields / Clear field search
   `gf` / `<CR>`       Follow real foreign key relationship (`<C-o>` back)
-  `a` / `?` / `q`     Actions / Help / Close & restore grid cell focus
+  `a` / `m` / `?` / `q` Actions / Help / Close & restore grid cell focus
 
 ==============================================================================
 6. PUBLIC LUA API & INTEGRATIONS                                   *qaero-api*
@@ -281,7 +237,9 @@ Record Inspector (`qaero-drawer`):
   qaero.workspace.set_presentation("docked")
   qaero.workspace.focus("results")
   qaero.workspace.toggle_panel("explorer")
+  qaero.workspace.open_file()
   qaero.connections.select()
+  qaero.connections.trust_project()
   qaero.results.inspect()
   qaero.statusline()
 <
@@ -333,8 +291,9 @@ modal.
 - Restored SQL tabs are NEVER executed automatically on startup or restore.
 - `readonly = true` enforces `default_transaction_read_only = on` (PostgreSQL)
   and `mode=ro` + `PRAGMA query_only = ON` (SQLite).
-- Project `.qaero.json` files require one-time SHA-256 trust approval via
-  `:QaeroTrustProject`.
+- Project `.qaero.json` files require explicit, hash-verified approval via
+  Connections Manager (`T`), the Action Palette (*Trust project .qaero.json*),
+  or `require("qaero").connections.trust_project()`.
 
 ==============================================================================
 10. TROUBLESHOOTING & HEALTH                                    *qaero-health*

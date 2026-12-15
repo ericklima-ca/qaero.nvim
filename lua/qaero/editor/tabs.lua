@@ -291,6 +291,7 @@ local function bind_tab_keymaps(buf, tab)
   map("<leader>d<Tab>", function() M.switch_recent() end, "Qaero: Switch to recent query tab")
   map("<leader>d>", function() M.move_tab(1) end, "Qaero: Move query tab right")
   map("<leader>d<", function() M.move_tab(-1) end, "Qaero: Move query tab left")
+  map("<leader>dN", function() M.new_tab() end, "Qaero: New query tab")
   map("<leader>dW", function() M.close_tab(tab.id) end, "Qaero: Close query tab")
   map("<leader>dR", function() M.rename_tab(tab.id) end, "Qaero: Rename query tab")
   map("<leader>dS", function() M.toggle_star(tab.id) end, "Qaero: Star/save query tab")
@@ -644,7 +645,7 @@ function M.new_tab(opts)
   if opts.sql and opts.sql ~= "" then
     init_lines = vim.split(opts.sql, "\n", { plain = true })
   else
-    local hdr = "-- Qaero SQL Tab (<leader>dc Connect · <leader>dq Run · <leader>d: Actions)"
+    local hdr = "-- Qaero SQL Tab (:QaeroConnect · :QaeroQuery · <leader>d: Actions)"
     if profile then
       local entry = connections.get_active(profile)
       local cfg = connections.get_profile_config(profile) or {}

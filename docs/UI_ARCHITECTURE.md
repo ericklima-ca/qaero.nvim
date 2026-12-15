@@ -20,7 +20,7 @@ lua/qaero/
 │   ├── layout.lua         # Adaptive multi-layout & dual-presentation (floating/docked) engine
 │   ├── workspace.lua      # High-level SQL Studio & Connection Dashboard orchestrator
 │   ├── picker.lua         # Unified searchable picker (native + optional Snacks/Telescope/fzf-lua)
-│   └── menu.lua           # Styled keyboard/mouse interactive menus & help sheets
+│   └── menu.lua           # Reusable keyboard/mouse contextual popup & help sheet renderer
 ├── connections/
 │   ├── init.lua           # Connection sessions, per-buffer bindings & categorized error reporting
 │   ├── store.lua          # Layered profile store (config / user JSON / hash-trusted .qaero.json / ephemeral)
@@ -100,14 +100,20 @@ Large result sets (1,000–10,000+ rows) avoid eager per-cell extmark creation:
 
 ---
 
-## 5. Contextual Action System & Discovery
+## 5. Interaction Model & Contextual Action System
 
-[`lua/qaero/core/actions.lua`](../lua/qaero/core/actions.lua) is the single source of truth for Qaero workflows:
+Qaero separates user interaction into three coordinated layers backed by a single action registry:
 
-- Every action declares `id`, `title`, `description`, `category`, `panes`, `keymap`, `available(ctx)`, and `execute(ctx)`.
-- **Command Palette (`:QaeroActions` / `a` / `<leader>d:`)** sorts available actions relevant to the focused pane (`editor`, `explorer`, `results`, `inspector`, `dashboard`, `connections`) first and feeds them into [`lua/qaero/ui/picker.lua`](../lua/qaero/ui/picker.lua).
-- **Strict Availability**: `actions.execute(id, ctx)` refuses to execute unavailable actions and returns a clear reason rather than silently substituting another action.
-- **Dynamic Contextual Help (`?`)**: Built directly from registered actions for the focused pane so displayed keymaps and actual behavior stay synchronized.
+1. **Seven Global Ex Commands** (`plugin/qaero.lua` / `lua/qaero/commands.lua`): `:Qaero`, `:QaeroActions`, `:QaeroConnect [target]`, `:QaeroQuery [all]`, `:QaeroExplain[!]`, `:QaeroCancel`, and `:QaeroBuild`.
+2. **Searchable Contextual Action Palette** (`:QaeroActions`, `a` in Results/Inspector/Dashboard, `A` in Explorer/Connections Manager, `<leader>d:` in Studio SQL tabs) backed by [`lua/qaero/ui/picker.lua`](../lua/qaero/ui/picker.lua).
+3. **Contextual Buffer-Local & Opt-In Global Keymaps**, plus the independent programmatic Lua API (`require("qaero")`).
+
+[`lua/qaero/core/actions.lua`](../lua/qaero/core/actions.lua) is the single source of truth for interactive Qaero workflows:
+
+- Every action declares `id`, `title`, `description`, `category`, `panes`, effective shortcut metadata (`pane_keymaps` / `keymap_opt` / `cmd_hint`), `available(ctx)`, and `execute(ctx)`.
+- **Originating Execution Context**: `actions.open_palette()` snapshots the originating window, buffer, cursor, Studio tab ID, connection profile, and Explorer node before opening the picker, ensuring invoked actions never target the picker buffer or another SQL tab.
+- **Strict Availability**: `actions.execute(id, ctx)` validates availability first (e.g. restricting `workspace.open_file` to file-backed SQL buffers, `tab.*` actions to open Studio sessions, and `results.open` to active Studio/results states) and returns a clear reason rather than silently substituting another action.
+- **Live Effective Shortcuts & Dynamic Contextual Help (`?`)**: Built directly from registered actions for the focused pane via [`lua/qaero/ui/menu.lua`](../lua/qaero/ui/menu.lua)'s `show_help()` renderer, reflecting user-customized, disabled (`false`), and buffer-local keymaps instead of hardcoded defaults. The legacy standalone main command menu (`open_main_menu`) has been retired in favor of the Action Palette.
 
 ---
 

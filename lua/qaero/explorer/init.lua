@@ -989,8 +989,9 @@ local function is_inspectable(node)
 end
 
 ---Public cursor helpers (used by both keymaps and unified Action Registry).
-function M.copy_cursor_name()
-  local node = M.node_at_cursor()
+---@param node table|nil
+function M.copy_cursor_name(node)
+  node = node or M.node_at_cursor()
   if not node then
     return
   end
@@ -1017,19 +1018,21 @@ function M.copy_cursor_name()
   end
 end
 
-function M.generate_sql_cursor()
-  local node = M.node_at_cursor()
+---@param node table|nil
+function M.generate_sql_cursor(node)
+  node = node or M.node_at_cursor()
   if is_relation(node) then
     generate_sql_for_node(node)
   end
 end
 
-function M.refresh_cursor()
+---@param node table|nil
+function M.refresh_cursor(node)
   if state.mode == "history" or state.mode == "saved" then
     M.refresh_history()
     return
   end
-  local node = M.node_at_cursor()
+  node = node or M.node_at_cursor()
   if not node or not node.profile then
     store.sync(function() M.render() end)
     return
@@ -1070,8 +1073,9 @@ local function preview_history_entry(node)
   show_info_float(e.title ~= "" and e.title or ("History #" .. tostring(e.id or "")), out, "sql")
 end
 
-function M.inspect_cursor()
-  local node = M.node_at_cursor()
+---@param node table|nil
+function M.inspect_cursor(node)
+  node = node or M.node_at_cursor()
   if (state.mode == "history" or state.mode == "saved") and node and node.entry then
     preview_history_entry(node)
     return
@@ -1174,7 +1178,7 @@ local function setup_explorer_keymaps(buf)
       return
     end
     if node.kind == "trust_project" then
-      store.prompt_trust_project(function() M.render() end)
+      store.trust_project_interactive(function() M.render() end)
       return
     end
     if node.kind == "add_connection" then

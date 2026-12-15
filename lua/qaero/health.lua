@@ -62,7 +62,7 @@ function M.check()
         if ps.trusted then
           health.ok(string.format("Project .qaero.json trusted (%s)", ps.file_path or ".qaero.json"))
         else
-          health.warn(string.format("Project .qaero.json untrusted (%s) — run :QaeroTrustProject to approve", ps.file_path or ".qaero.json"))
+          health.warn(string.format("Project .qaero.json untrusted (%s) — approve via :QaeroActions ('Trust project .qaero.json')", ps.file_path or ".qaero.json"))
         end
       end
 
@@ -77,7 +77,7 @@ function M.check()
   local all_profiles = store.get_all()
   local names = store.list_names()
   if #names == 0 then
-    health.info("No database profiles registered yet. Run :QaeroAddConnection or press 'a' in :QaeroExplorer.")
+    health.info("No database profiles registered yet. Run :Qaero or :QaeroActions ('Add new connection') to get started.")
   else
     health.ok(string.format("%d connection profile(s) registered", #names))
     for _, name in ipairs(names) do

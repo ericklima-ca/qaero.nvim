@@ -31,37 +31,36 @@ end
 
 io.write("Running qaero.nvim Lua unit tests...\n")
 
--- 1. Zero-cost lazy startup check
-test("plugin/qaero.lua registers commands lazily without spawning engine", function()
+-- 1. Zero-cost lazy startup & exact 7-command surface check
+test("plugin/qaero.lua registers exact 7 commands lazily without spawning engine", function()
   vim.cmd("runtime plugin/qaero.lua")
   local cmds = vim.api.nvim_get_commands({})
-  for _, c in ipairs({
-    "Qaero",
-    "QaeroMenu",
-    "QaeroHelp",
-    "QaeroConnections",
-    "QaeroConnect",
-    "QaeroAddConnection",
-    "QaeroEditConnection",
-    "QaeroDeleteConnection",
-    "QaeroTrustProject",
-    "QaeroDisconnect",
-    "QaeroQuery",
-    "QaeroQueryAll",
-    "QaeroScratch",
-    "QaeroExplorer",
-    "QaeroFindTable",
-    "QaeroResults",
-    "QaeroHistory",
-    "QaeroExport",
-    "QaeroExplain",
-    "QaeroCancel",
-  }) do
-    assert_true(cmds[c] ~= nil, "missing command :" .. c)
+  local registered = {}
+  for name, _ in pairs(cmds) do
+    if vim.startswith(name, "Qaero") then
+      registered[#registered + 1] = name
+    end
   end
+  table.sort(registered)
+  assert_eq(registered, {
+    "Qaero",
+    "QaeroActions",
+    "QaeroBuild",
+    "QaeroCancel",
+    "QaeroConnect",
+    "QaeroExplain",
+    "QaeroQuery",
+  }, "exact 7 public Qaero commands")
+  assert_eq(cmds.QaeroQuery.nargs, "?", "QaeroQuery accepts optional 'all' argument")
+  assert_true(cmds.QaeroQuery.range ~= nil, "QaeroQuery supports visual ranges")
+  assert_eq(cmds.QaeroExplain.bang, true, "QaeroExplain supports bang (!)")
+  assert_true(cmds.QaeroExplain.range ~= nil, "QaeroExplain supports visual ranges")
+  assert_eq(cmds.QaeroConnect.nargs, "?", "QaeroConnect accepts optional target")
+
   -- Heavy submodules must not be loaded before first command invocation.
   assert_true(package.loaded["qaero.rpc.client"] == nil, "rpc client should not load at startup")
   assert_true(package.loaded["qaero.explorer"] == nil, "explorer should not load at startup")
+  assert_true(package.loaded["qaero.core.actions"] == nil, "action registry should not load at startup")
 end)
 
 -- 2. Config defaults, opt-in keymaps, and secret redaction
@@ -229,6 +228,7 @@ test("result renderer preserves NULL vs empty string and copies exact underlying
   local copied, is_null = results.copy_current_cell()
   assert_eq(is_null, false, "copied cell is not null")
   assert_eq(copied, long_text, "copied value must be exact underlying 100-char string, not truncated display text")
+  pcall(vim.api.nvim_win_close, win, true)
 end)
 
 -- 5. Strict per-buffer connection isolation (never silently switch buffers to prod!)
@@ -353,17 +353,23 @@ test("layered profile store loads user JSON + ephemeral and modal opens/renders 
   local clines = table.concat(vim.api.nvim_buf_get_lines(cbuf, 0, -1, false), "\n")
   assert_true(clines:find("saved_local", 1, true) ~= nil, "manager lists saved_local")
   assert_true(clines:find("New connection", 1, true) ~= nil, "manager displays quick Add button")
+  local cm_maps = {}
+  for _, m in ipairs(vim.api.nvim_buf_get_keymap(cbuf, "n")) do
+    cm_maps[m.lhs] = true
+  end
+  assert_true(cm_maps["A"] == true, "connections manager binds A for Contextual Action Palette")
+  assert_true(cm_maps["T"] == true, "connections manager binds T for Trust project")
   vim.api.nvim_win_close(cwin, true)
 
-  -- Styled interactive Command Menu renders categorized actions and runs hotkey callbacks
+  -- Standalone main command menu is retired; menu widget remains for contextual popups and help sheets
   local menu = require("qaero.ui.menu")
-  local menubuf, menuwin = menu.open_main_menu()
-  assert_true(vim.api.nvim_buf_is_valid(menubuf), "command menu buffer created")
-  assert_true(vim.api.nvim_win_is_valid(menuwin), "command menu floating window opened")
-  local menulines = table.concat(vim.api.nvim_buf_get_lines(menubuf, 0, -1, false), "\n")
-  assert_true(menulines:find("Connections", 1, true) ~= nil, "main menu includes Connections Manager")
-  assert_true(menulines:find("Floating Studio & Tabs", 1, true) ~= nil, "main menu has Floating Studio section")
-  vim.api.nvim_win_close(menuwin, true)
+  assert_eq(menu.open_main_menu, nil, "standalone open_main_menu is retired")
+  local hbuf, hwin = menu.show_help("Test Help", {
+    { title = "Actions", items = { { key = "a", label = "Sample action" } } },
+  })
+  assert_true(vim.api.nvim_buf_is_valid(hbuf), "help menu widget buffer created")
+  assert_true(vim.api.nvim_win_is_valid(hwin), "help menu widget floating window opened")
+  vim.api.nvim_win_close(hwin, true)
 
   -- Catalog tree binds nvim-tree style + 3-mode sidebar shortcuts cleanly
   local explorer = require("qaero.explorer")
@@ -1056,12 +1062,15 @@ test("workspace persistence v2 preserves cursor, layout, favorites & prefs safel
   assert_eq(type(qaero.open), "function", "qaero.open")
   assert_eq(type(qaero.close), "function", "qaero.close")
   assert_eq(type(qaero.toggle), "function", "qaero.toggle")
+  assert_eq(type(qaero.menu), "function", "qaero.menu preserved as palette entrypoint")
   assert_eq(type(qaero.actions.open), "function", "qaero.actions.open")
   assert_eq(type(qaero.actions.execute), "function", "qaero.actions.execute")
   assert_eq(type(qaero.workspace.set_layout), "function", "qaero.workspace.set_layout")
   assert_eq(type(qaero.workspace.focus), "function", "qaero.workspace.focus")
   assert_eq(type(qaero.workspace.toggle_panel), "function", "qaero.workspace.toggle_panel")
+  assert_eq(type(qaero.workspace.open_file), "function", "qaero.workspace.open_file")
   assert_eq(type(qaero.connections.select), "function", "qaero.connections.select")
+  assert_eq(type(qaero.connections.trust_project), "function", "qaero.connections.trust_project")
   assert_eq(type(getmetatable(qaero.connections).__call), "function", "qaero.connections callable for legacy compat")
   assert_eq(type(qaero.results.inspect), "function", "qaero.results.inspect")
 
@@ -1234,6 +1243,332 @@ test("z-index pyramid sits above Snacks.explorer (50), modal uses native picker 
   est.children["conn:pg_test"] = nil
   store.remove_ephemeral("pg_test")
   core_state._reset_for_test()
+end)
+
+-- 23. :QaeroQuery [all] dispatch & argument/range safety validation
+test(":QaeroQuery [all] dispatches statement/selection/buffer and rejects invalid args or range+all", function()
+  local commands = require("qaero.commands")
+  local editor = require("qaero.editor")
+
+  local orig_cur = editor.execute_current
+  local orig_buf = editor.execute_buffer
+  local orig_notify = vim.notify
+
+  local calls = {}
+  local warnings = {}
+  editor.execute_current = function(a)
+    calls[#calls + 1] = { fn = "current", args = a }
+  end
+  editor.execute_buffer = function()
+    calls[#calls + 1] = { fn = "buffer" }
+  end
+  vim.notify = function(msg, lvl)
+    warnings[#warnings + 1] = { msg = msg, lvl = lvl }
+  end
+
+  local ok, err = pcall(function()
+    commands.dispatch("query", { args = "", range = 0 })
+    assert_eq(#calls, 1, "no-arg :QaeroQuery executes current statement")
+    assert_eq(calls[1].fn, "current", "calls execute_current")
+
+    commands.dispatch("query", { args = "", range = 2, line1 = 1, line2 = 3 })
+    assert_eq(#calls, 2, "visual range :'<,'>QaeroQuery executes selection")
+    assert_eq(calls[2].fn, "current", "range calls execute_current")
+
+    commands.dispatch("query", { args = "all", range = 0 })
+    assert_eq(#calls, 3, ":QaeroQuery all executes full buffer")
+    assert_eq(calls[3].fn, "buffer", "calls execute_buffer")
+
+    -- Reject range + all
+    commands.dispatch("query", { args = "all", range = 2, line1 = 1, line2 = 2 })
+    assert_eq(#calls, 3, "range + all must NOT execute")
+    assert_eq(#warnings, 1, "range + all emits warning")
+    assert_eq(warnings[1].lvl, vim.log.levels.WARN, "range + all warning level")
+
+    -- Reject unknown argument
+    commands.dispatch("query", { args = "everything", range = 0 })
+    assert_eq(#calls, 3, "unknown arg must NOT execute")
+    assert_eq(#warnings, 2, "unknown arg emits warning")
+    assert_eq(warnings[2].lvl, vim.log.levels.WARN, "unknown arg warning level")
+  end)
+
+  editor.execute_current = orig_cur
+  editor.execute_buffer = orig_buf
+  vim.notify = orig_notify
+  assert_true(ok, err)
+end)
+
+-- 24. Action Registry completeness, SQL file guard, scratch vs tab semantics, results.open guard, context preservation & project trust safety
+test("Action Registry enforces SQL file, scratch/tab, results.open, execution context, and live project trust guards", function()
+  local actions = require("qaero.core.actions")
+  local workspace = require("qaero.ui.workspace")
+  local layout = require("qaero.ui.layout")
+  local tabs = require("qaero.editor.tabs")
+  local editor = require("qaero.editor")
+  local explorer = require("qaero.explorer")
+  local results = require("qaero.results")
+  local store = require("qaero.connections.store")
+  local core_state = require("qaero.core.state")
+  local config = require("qaero.config")
+
+  -- 1. All new actions registered & zero removed Ex command keymaps
+  for _, id in ipairs({
+    "workspace.open_file",
+    "editor.open_scratch",
+    "results.open",
+    "connection.quick_connect",
+    "connection.delete",
+    "connection.trust_project",
+  }) do
+    assert_true(actions.get(id) ~= nil, "missing registered action: " .. id)
+  end
+
+  local retained_ex = {
+    [":Qaero"] = true,
+    [":QaeroActions"] = true,
+    [":QaeroConnect"] = true,
+    [":QaeroQuery"] = true,
+    [":QaeroExplain"] = true,
+    [":QaeroExplain!"] = true,
+    [":QaeroCancel"] = true,
+    [":QaeroBuild"] = true,
+  }
+  for _, pane in ipairs({ "global", "editor", "explorer", "results", "inspector", "dashboard", "connections" }) do
+    for _, item in ipairs(actions.list({ pane = pane }, { include_unavailable = true })) do
+      if type(item.keymap) == "string" and vim.startswith(item.keymap, ":Qaero") then
+        assert_true(retained_ex[item.keymap] == true, "stale removed command keymap on " .. item.id .. ": " .. item.keymap)
+      end
+    end
+  end
+
+  -- 2. workspace.open_file restricts to actual file-backed SQL files/buffers
+  local tmp_root = vim.fn.tempname()
+  vim.fn.mkdir(tmp_root, "p")
+  local lua_path = tmp_root .. "/init.lua"
+  local sql_path = tmp_root .. "/query.sql"
+  vim.fn.writefile({ "return {}" }, lua_path)
+  vim.fn.writefile({ "SELECT 1;" }, sql_path)
+
+  local lua_buf = vim.fn.bufadd(lua_path)
+  vim.fn.bufload(lua_buf)
+  vim.bo[lua_buf].filetype = "lua"
+  assert_eq(actions.is_available("workspace.open_file", { buf = lua_buf }), false, "non-SQL file rejected by workspace.open_file")
+
+  local unnamed_sql = vim.api.nvim_create_buf(false, true)
+  vim.bo[unnamed_sql].buftype = "nofile"
+  vim.bo[unnamed_sql].filetype = "sql"
+  assert_eq(actions.is_available("workspace.open_file", { buf = unnamed_sql }), false, "unnamed scratch buffer rejected by workspace.open_file")
+
+  local sql_buf = vim.fn.bufadd(sql_path)
+  vim.fn.bufload(sql_buf)
+  vim.bo[sql_buf].filetype = "sql"
+  assert_eq(actions.is_available("workspace.open_file", { buf = sql_buf }), true, "real .sql file accepted by workspace.open_file")
+
+  -- 3. Scratchpad vs Studio tab semantics
+  workspace.close()
+  core_state._reset_for_test()
+  tabs._reset_for_test()
+  assert_eq(actions.is_available("tab.new", { pane = "global" }), false, "tab.new unavailable when Studio is closed")
+  assert_eq(actions.is_available("editor.open_scratch", { pane = "global" }), true, "editor.open_scratch available outside Studio")
+
+  local ok_sc = actions.execute("editor.open_scratch", { pane = "global" })
+  assert_eq(ok_sc, true, "editor.open_scratch executes outside Studio")
+  assert_eq(layout.is_open(), false, "editor.open_scratch does not open Studio")
+  local sc_buf = vim.api.nvim_get_current_buf()
+  assert_eq(vim.b[sc_buf].qaero_scratch, true, "editor.open_scratch creates standalone scratch buffer")
+  pcall(vim.api.nvim_buf_delete, sc_buf, { force = true })
+
+  config.options.engine.data_dir = tmp_root .. "/ws"
+  workspace.open()
+  assert_eq(actions.is_available("tab.new", { pane = "editor" }), true, "tab.new available when Studio is open")
+  local before_tabs = #tabs.list()
+  assert_eq(actions.execute("tab.new", { pane = "editor" }), true, "tab.new executes inside Studio")
+  assert_eq(#tabs.list(), before_tabs + 1, "tab.new adds a Studio tab")
+  -- Running editor.open_scratch while Studio is open minimizes Studio cleanly first
+  assert_eq(actions.execute("editor.open_scratch", { pane = "editor" }), true, "editor.open_scratch runs cleanly from open Studio")
+  assert_eq(layout.is_open(), false, "Studio minimized before opening standalone scratchpad")
+  local sc2 = vim.api.nvim_get_current_buf()
+  assert_eq(vim.b[sc2].qaero_scratch, true, "standalone scratchpad buffer created")
+  pcall(vim.api.nvim_buf_delete, sc2, { force = true })
+
+  -- 4. results.open availability guard
+  results._set_test_state({ status = "idle", result_sets = {} })
+  assert_eq(actions.is_available("results.open", { pane = "global", has_results = false, pin_count = 0 }), false, "results.open unavailable when idle outside Studio")
+  results._set_test_state({
+    status = "completed",
+    result_sets = { { columns = { { name = "x" } }, rows = { { { raw = "1", text = "1" } } } } },
+  })
+  assert_eq(actions.is_available("results.open", { pane = "global", has_results = true, pin_count = 0 }), true, "results.open available when results exist")
+  results._set_test_state({ status = "idle", result_sets = {} })
+
+  -- 5. Execution context preservation (originating buffer, cursor, profile, explorer node)
+  local sql_a = vim.api.nvim_create_buf(false, true)
+  vim.bo[sql_a].filetype = "sql"
+  vim.api.nvim_buf_set_lines(sql_a, 0, -1, false, { "SELECT 'a';" })
+
+  local picker_dummy = vim.api.nvim_create_buf(false, true)
+  vim.bo[picker_dummy].buftype = "nofile"
+  vim.bo[picker_dummy].filetype = "qaero-picker-prompt"
+
+  local captured_ctx = actions.build_context({
+    buf = sql_a,
+    cursor = { 1, 5 },
+    profile = "origin_prof",
+    node = { kind = "table", profile = "origin_prof", schema = "public", name = "orders" },
+    pane = "editor",
+  })
+
+  -- Simulate focus sitting on picker buffer when callback executes
+  vim.api.nvim_win_set_buf(0, picker_dummy)
+  local orig_exec_cur = editor.execute_current
+  local orig_copy_node = explorer.copy_cursor_name
+  local got_exec_args, got_copy_node = nil, nil
+  editor.execute_current = function(a) got_exec_args = a end
+  explorer.copy_cursor_name = function(n) got_copy_node = n end
+
+  local ok_ctx, err_ctx = pcall(function()
+    local ok_q = actions.execute("query.execute_statement", captured_ctx)
+    assert_eq(ok_q, true, "query.execute_statement executes with captured SQL context")
+    assert_eq(got_exec_args.buf, sql_a, "targeted originating SQL buffer, not picker buffer")
+    assert_eq(got_exec_args.cursor, { 1, 5 }, "preserved originating cursor")
+
+    local ok_c = actions.execute("explorer.copy_identifier", captured_ctx)
+    assert_eq(ok_c, true, "explorer.copy_identifier executes with captured explorer node")
+    assert_eq(got_copy_node.name, "orders", "preserved originating explorer node")
+  end)
+  editor.execute_current = orig_exec_cur
+  explorer.copy_cursor_name = orig_copy_node
+  assert_true(ok_ctx, err_ctx)
+
+  -- 6. Live project trust availability (ignores stale cached trusted=true) & explicit sync error handling
+  local orig_cwd = vim.fn.getcwd()
+  local trust_dir = tmp_root .. "/proj"
+  vim.fn.mkdir(trust_dir, "p")
+  vim.cmd("cd " .. vim.fn.fnameescape(trust_dir))
+
+  local ok_tr, err_tr = pcall(function()
+    assert_eq(actions.is_available("connection.trust_project"), false, "trust_project unavailable when no .qaero.json exists")
+    vim.fn.writefile({ '{"connections":{"p1":{"driver":"sqlite","path":":memory:"}}}' }, trust_dir .. "/.qaero.json")
+    assert_eq(actions.is_available("connection.trust_project"), true, "trust_project available via live upward scan")
+
+    local orig_sync = store.sync
+    local orig_prompt = store.prompt_trust_project
+    local orig_notify = vim.notify
+    local prompted = false
+    local saw_err_notify = false
+    local cb_res = nil
+
+    store.prompt_trust_project = function(cb)
+      prompted = true
+      if cb then cb(true) end
+    end
+    vim.notify = function(msg, lvl)
+      if lvl == vim.log.levels.ERROR and tostring(msg):find("Failed to inspect", 1, true) then
+        saw_err_notify = true
+      end
+    end
+
+    -- Sync error must be surfaced explicitly and MUST NOT open trust prompt
+    store.sync = function(cb)
+      cb({ code = -32000, message = "engine offline" })
+    end
+    store.trust_project_interactive(function(trusted, serr)
+      cb_res = { trusted = trusted, err = serr }
+    end)
+    assert_eq(prompted, false, "sync error does not open trust prompt")
+    assert_eq(saw_err_notify, true, "sync error notifies explicitly")
+    assert_eq(cb_res.trusted, false, "callback reports false on sync error")
+    assert_true(cb_res.err ~= nil, "callback receives sync error")
+
+    store.sync = orig_sync
+    store.prompt_trust_project = orig_prompt
+    vim.notify = orig_notify
+  end)
+
+  vim.cmd("cd " .. vim.fn.fnameescape(orig_cwd))
+  pcall(vim.api.nvim_buf_delete, lua_buf, { force = true })
+  pcall(vim.api.nvim_buf_delete, unnamed_sql, { force = true })
+  pcall(vim.api.nvim_buf_delete, sql_buf, { force = true })
+  pcall(vim.api.nvim_buf_delete, sql_a, { force = true })
+  pcall(vim.api.nvim_buf_delete, picker_dummy, { force = true })
+  tabs._reset_for_test()
+  core_state._reset_for_test()
+  config.options.engine.data_dir = nil
+  assert_true(ok_tr, err_tr)
+end)
+
+-- 25. Keymap customization preservation, disabled mappings & dynamic Contextual Help accuracy
+test("ui.keymaps preserves user mappings & disabled entries, and Contextual Help reflects effective shortcuts", function()
+  local config = require("qaero.config")
+  local actions = require("qaero.core.actions")
+  local explorer = require("qaero.explorer")
+
+  -- Pre-install a user mapping on <leader>dd before setup()
+  vim.keymap.set("n", "<leader>dd", "<cmd>echo 'user_custom'<cr>", { silent = true, desc = "User custom mapping" })
+
+  local ok, err = pcall(function()
+    config.setup({
+      ui = {
+        keymaps = {
+          query = "<leader>qr",
+          cancel = false,
+        },
+      },
+    })
+
+    -- User mapping on default <leader>dd is preserved untouched
+    local dd_map = vim.fn.maparg("<leader>dd", "n", false, true)
+    assert_true(tostring(dd_map.rhs):find("user_custom", 1, true) ~= nil, "pre-existing user mapping on <leader>dd preserved")
+    assert_eq(config.get_effective_keymap("toggle"), nil, "toggle does not claim user's <leader>dd")
+
+    -- Customized query keymap reflected in both config and Action Registry
+    assert_eq(config.get_effective_keymap("query"), "<leader>qr", "custom query keymap tracked")
+    -- Disabled cancel keymap is NOT bound and returns nil
+    assert_eq(config.get_effective_keymap("cancel"), nil, "disabled cancel keymap returns nil")
+    assert_true(vim.tbl_isempty(vim.fn.maparg("<leader>dx", "n", false, true)), "<leader>dx not bound when disabled")
+
+    local ed_actions = actions.list({ pane = "editor", ft = "sql" }, { include_unavailable = true })
+    local by_id = {}
+    for _, it in ipairs(ed_actions) do
+      by_id[it.id] = it
+    end
+    assert_eq(by_id["query.execute_statement"].keymap, "<leader>qr", "Action Registry shows custom <leader>qr")
+    assert_eq(by_id["query.cancel"].keymap, nil, "Action Registry omits disabled cancel keymap")
+
+    -- Contextual Help reflects live buffer-local deletions & pane-accurate palette shortcut
+    local ebuf = explorer.ensure_buffer()
+    vim.keymap.del("n", "R", { buffer = ebuf })
+    local hbuf, hwin = actions.show_help("explorer", { buf = ebuf, pane = "explorer" })
+    local htxt = table.concat(vim.api.nvim_buf_get_lines(hbuf, 0, -1, false), "\n")
+    assert_eq(htxt:find("Refresh explorer metadata", 1, true), nil, "unmapped buffer-local shortcut omitted from contextual help")
+    assert_true(htxt:find("[A", 1, true) ~= nil, "Explorer help shows pane-accurate [A] for Action Palette")
+    vim.api.nvim_win_close(hwin, true)
+    -- Restore explorer buffer cleanly
+    pcall(vim.api.nvim_buf_delete, ebuf, { force = true })
+  end)
+
+  -- Clean up test global mappings
+  for _, lhs in ipairs({
+    "<leader>dd",
+    "<leader>d:",
+    "<leader>dc",
+    "<leader>qr",
+    "<leader>da",
+    "<leader>dn",
+    "<leader>ds",
+    "<leader>dt",
+    "<leader>dr",
+    "<leader>dh",
+    "<leader>de",
+    "<leader>dp",
+    "<leader>dx",
+  }) do
+    pcall(vim.keymap.del, "n", lhs)
+    pcall(vim.keymap.del, "v", lhs)
+  end
+  config._installed_keymaps = {}
+  config.setup({ ui = { keymaps = false } })
+  assert_true(ok, err)
 end)
 
 io.write(string.format("\nLua unit tests finished: %d passed, %d failed\n", passed, failed))
