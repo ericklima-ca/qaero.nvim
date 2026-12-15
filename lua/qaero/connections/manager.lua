@@ -1,4 +1,4 @@
--- Unified floating Connections Manager Dashboard (:QaeroConnections / <leader>dC).
+-- Unified floating Connections Manager Dashboard.
 -- View, connect, disconnect, test, add, edit, delete, and quick-connect all databases in one place.
 
 local config = require("qaero.config")
@@ -496,7 +496,7 @@ function M.open(opts)
             M.quick_connect_prompt(bind_buf, function() render() end)
           end },
           { key = "T", label = "Trust project .qaero.json", action = function()
-            store.prompt_trust_project(function() render() end)
+            store.trust_project_interactive(function() render() end)
           end },
         },
       },
@@ -543,7 +543,7 @@ function M.open(opts)
         end
       end)
     elseif t.kind == "trust_project" then
-      store.prompt_trust_project(function()
+      store.trust_project_interactive(function()
         render()
       end)
     end
@@ -556,6 +556,9 @@ function M.open(opts)
   map("<Up>", function() move_nav(-1) end, "Previous")
   map("<S-Tab>", function() move_nav(-1) end, "Previous")
   map("a", do_add, "Add new connection")
+  map("A", function()
+    require("qaero.core.actions").open_palette({ pane = "connections", profile = selected_profile() })
+  end, "Open Contextual Action Palette")
   map("e", function() do_edit(selected_profile()) end, "Edit connection")
   map("t", function() do_test(selected_profile()) end, "Test connection")
   map("x", function()
@@ -577,7 +580,7 @@ function M.open(opts)
     end)
   end, "Quick-connect URL")
   map("T", function()
-    store.prompt_trust_project(function()
+    store.trust_project_interactive(function()
       render()
     end)
   end, "Trust project .qaero.json")

@@ -1,6 +1,6 @@
 -- Compact, keyboard- and mouse-accessible Connection Dashboard for qaero.nvim.
 -- Shown when opening Qaero with no active connection (configurable via `ui.dashboard`)
--- or explicitly via `:QaeroDashboard`.
+-- or via the Action Palette / `qaero.dashboard()`.
 
 local config = require("qaero.config")
 local connections = require("qaero.connections")
@@ -517,12 +517,7 @@ function M.open(opts)
   end, "Edit selected connection")
 
   map("a", function()
-    local ok_act, actions = pcall(require, "qaero.core.actions")
-    if ok_act then
-      actions.open_palette({ pane = "dashboard", profile = selected_profile() })
-    else
-      require("qaero.ui.menu").open_main_menu()
-    end
+    require("qaero.core.actions").open_palette({ pane = "dashboard", profile = selected_profile() })
   end, "Open contextual actions")
 
   map("?", function()

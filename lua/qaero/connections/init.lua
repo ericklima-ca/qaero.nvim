@@ -493,7 +493,7 @@ function M.classify_error(raw_msg)
   end
   return {
     category = "Connection error",
-    hint = "Verify server status and profile settings (:QaeroEditConnection).",
+    hint = "Verify server status and profile settings (edit profile via Connections Manager or :QaeroActions).",
     message = clean,
   }
 end
@@ -548,6 +548,57 @@ function M.test(profile_name, cb)
         ),
         vim.log.levels.INFO
       )
+    end
+  end)
+end
+
+---Return sorted list of removable (non-config) profile names.
+---@return string[]
+function M.list_deletable()
+  local removable = {}
+  for name, p in pairs(store.get_all()) do
+    if p._source ~= "config" then
+      removable[#removable + 1] = name
+    end
+  end
+  table.sort(removable)
+  return removable
+end
+
+---Interactively test a profile (prompting when profile_name is omitted).
+---@param profile_name string|nil
+function M.test_interactive(profile_name)
+  if profile_name and profile_name ~= "" then
+    M.test(profile_name)
+    return
+  end
+  local names = M.list_configured()
+  if #names == 0 then
+    vim.notify("Qaero: No connections configured.", vim.log.levels.WARN)
+    return
+  end
+  require("qaero.ui.picker").select_native(names, { title = "Test Connection Profile" }, function(choice)
+    if choice then
+      M.test(choice)
+    end
+  end)
+end
+
+---Interactively disconnect an active profile (prompting when profile_name is omitted).
+---@param profile_name string|nil
+function M.disconnect_interactive(profile_name)
+  if profile_name and profile_name ~= "" then
+    M.disconnect(profile_name)
+    return
+  end
+  local active_names = M.list_active()
+  if #active_names == 0 then
+    vim.notify("Qaero: No active connections.", vim.log.levels.INFO)
+    return
+  end
+  require("qaero.ui.picker").select_native(active_names, { title = "Disconnect Profile" }, function(choice)
+    if choice then
+      M.disconnect(choice)
     end
   end)
 end
@@ -649,13 +700,7 @@ function M.delete_interactive(profile_name)
     return
   end
 
-  local removable = {}
-  for name, p in pairs(store.get_all()) do
-    if p._source ~= "config" then
-      removable[#removable + 1] = name
-    end
-  end
-  table.sort(removable)
+  local removable = M.list_deletable()
   if #removable == 0 then
     vim.notify("Qaero: No saved/project/session connections to delete.", vim.log.levels.INFO)
     return

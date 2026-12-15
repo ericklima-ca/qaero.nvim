@@ -53,10 +53,15 @@ end)
 function M.open_scratch(opts)
   opts = opts or {}
   local layout = require("qaero.ui.layout")
-  if layout.is_open() and not opts.force_split then
-    local tab = require("qaero.editor.tabs").new_tab(opts)
-    layout.focus("editor")
-    return tab.buf
+  if layout.is_open() then
+    if not opts.force_split then
+      local tab = require("qaero.editor.tabs").new_tab(opts)
+      layout.focus("editor")
+      return tab.buf
+    end
+    -- Minimize SQL Studio before opening a standalone scratchpad split so we never
+    -- overwrite a Studio floating pane window with an untracked buffer.
+    require("qaero.ui.workspace").hide()
   end
 
   local profile = opts.profile or connections.get_buffer_profile(0) or connections.get_default_profile()
@@ -461,9 +466,11 @@ end
 
 ---Execute the SQL statement under the cursor (using engine's dialect-aware PostgreSQL tokenizer),
 ---or the explicit visual/command range if provided.
----@param cmd_args table|nil
+---@param cmd_args table|nil { buf?: integer, win?: integer, cursor?: integer[], range?: integer, line1?: integer, line2?: integer }
 function M.execute_current(cmd_args)
-  local buf = vim.api.nvim_get_current_buf()
+  local buf = (cmd_args and cmd_args.buf and vim.api.nvim_buf_is_valid(cmd_args.buf))
+      and cmd_args.buf
+    or vim.api.nvim_get_current_buf()
   if cmd_args and cmd_args.range and cmd_args.range > 0 then
     local sql, start_line = M.get_range_sql(buf, cmd_args.line1, cmd_args.line2)
     M.execute_sql(sql, {
@@ -483,9 +490,18 @@ function M.execute_current(cmd_args)
     return
   end
 
-  local pos = vim.api.nvim_win_get_cursor(0)
+  local pos
+  if cmd_args and type(cmd_args.cursor) == "table" and cmd_args.cursor[1] then
+    pos = cmd_args.cursor
+  elseif cmd_args and cmd_args.win and vim.api.nvim_win_is_valid(cmd_args.win) and vim.api.nvim_win_get_buf(cmd_args.win) == buf then
+    pos = vim.api.nvim_win_get_cursor(cmd_args.win)
+  elseif vim.api.nvim_get_current_buf() == buf then
+    pos = vim.api.nvim_win_get_cursor(0)
+  else
+    pos = { 1, 0 }
+  end
   local line = pos[1]
-  local col = pos[2] + 1
+  local col = (pos[2] or 0) + 1
 
   rpc.request("sql.statement_at", {
     sql = full_sql,
@@ -521,9 +537,12 @@ function M.execute_current(cmd_args)
   end)
 end
 
----Execute all statements in the current buffer without silently discarding result sets.
-function M.execute_buffer()
-  local buf = vim.api.nvim_get_current_buf()
+---Execute all statements in the current (or specified) SQL buffer without silently discarding result sets.
+---@param opts table|nil { buf?: integer }
+function M.execute_buffer(opts)
+  local buf = (opts and opts.buf and vim.api.nvim_buf_is_valid(opts.buf))
+      and opts.buf
+    or vim.api.nvim_get_current_buf()
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
   local full_sql = table.concat(lines, "\n")
   M.execute_sql(full_sql, {
@@ -536,9 +555,11 @@ function M.execute_buffer()
 end
 
 ---Run EXPLAIN (or EXPLAIN ANALYZE with explicit warning/confirmation when bang=true).
----@param cmd_args table|nil
+---@param cmd_args table|nil { buf?: integer, win?: integer, cursor?: integer[], bang?: boolean, range?: integer, line1?: integer, line2?: integer }
 function M.explain(cmd_args)
-  local buf = vim.api.nvim_get_current_buf()
+  local buf = (cmd_args and cmd_args.buf and vim.api.nvim_buf_is_valid(cmd_args.buf))
+      and cmd_args.buf
+    or vim.api.nvim_get_current_buf()
   local analyze = cmd_args and cmd_args.bang == true
 
   local owning_tab = require("qaero.editor.tabs").find_by_buf(buf)
@@ -590,11 +611,20 @@ function M.explain(cmd_args)
   end
 
   local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local pos = vim.api.nvim_win_get_cursor(0)
+  local pos
+  if cmd_args and type(cmd_args.cursor) == "table" and cmd_args.cursor[1] then
+    pos = cmd_args.cursor
+  elseif cmd_args and cmd_args.win and vim.api.nvim_win_is_valid(cmd_args.win) and vim.api.nvim_win_get_buf(cmd_args.win) == buf then
+    pos = vim.api.nvim_win_get_cursor(cmd_args.win)
+  elseif vim.api.nvim_get_current_buf() == buf then
+    pos = vim.api.nvim_win_get_cursor(0)
+  else
+    pos = { 1, 0 }
+  end
   rpc.request("sql.statement_at", {
     sql = table.concat(lines, "\n"),
     line = pos[1],
-    col = pos[2] + 1,
+    col = (pos[2] or 0) + 1,
   }, function(err, res)
     if err or not res or not res.statement then
       vim.notify("Qaero: Could not determine SQL statement for EXPLAIN.", vim.log.levels.WARN)

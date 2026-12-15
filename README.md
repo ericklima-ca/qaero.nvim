@@ -28,7 +28,7 @@ Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns
  ✓ 100 rows fetched · 14 ms · Cell 2:3 (customer_id)          ? Help · a Actions · <M-d>
 ```
 
-### Connection Dashboard (`:QaeroDashboard`)
+### Connection Dashboard (cold start via `:Qaero` or `:QaeroActions`)
 
 ```text
 ╭─────────────────────── Qaero ───────────────────────╮
@@ -74,28 +74,28 @@ Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns
 
 ## Key Capabilities
 
-- **Adaptive Multi-Layout Workspace (`:QaeroLayout`)**:
+- **Adaptive Multi-Layout Workspace (`:QaeroActions` → *Change workspace layout...*)**:
   - `studio`: Explorer + SQL Editor + Results (+ optional Record Inspector drawer)
   - `editor`: Maximized SQL Editor focus
   - `data`: Compact query context + maximized Results
   - `side_by_side`: SQL Editor left | Results right (for wide monitors)
   - `compare`: Side-by-side manual inspection of two Pinned Result Snapshots
-  - **Dual Presentation (`floating` or `docked`)**: Toggle between centered/maximized floating overlay and a dedicated native-split tabpage (`:QaeroLayout docked` / `:QaeroLayout floating`) without losing tabs, results, or running queries.
+  - **Dual Presentation (`floating` or `docked`)**: Toggle between centered/maximized floating overlay and a dedicated native-split tabpage via the Action Palette or `qaero.workspace.toggle_presentation()` without losing tabs, results, or running queries.
 - **Unified Visual Design System**:
   - Automatic dark/light colorscheme adaptation (`ColorScheme` autocmd), transparent terminal background preservation, user override protection (`default = true`), and distinct focused vs. inactive panel borders (`QaeroBorderFocused`).
   - Full Nerd Font and 100% pure-ASCII fallback support (`ui.icons = "ascii"` or `false`).
   - Verified responsive degradation from `80×24` laptop/tmux splits up to `200×60` ultrawide displays.
 - **Contextual Action System & Discoverability**:
-  - Searchable Contextual Action Palette (`:QaeroActions`, `a` in non-editable views, `<leader>d:` in Studio SQL tabs) prioritizing actions for the focused component.
-  - Dynamic Contextual Help (`?`) generated directly from the live Action Registry.
+  - Searchable Contextual Action Palette (`:QaeroActions`, `a` in Results/Inspector/Dashboard, `A` in Explorer/Connections Manager, `<leader>d:` in Studio SQL tabs) prioritizing actions for the focused component while preserving the originating buffer, cursor, profile, and explorer node.
+  - Dynamic Contextual Help (`?`) generated directly from the live Action Registry and reflecting effective user-configured or disabled keymaps.
   - Zero-dependency native fuzzy Picker (`ui.picker = "native"`), plus optional thin adapters for `Snacks.nvim`, `Telescope.nvim`, and `fzf-lua` (`ui.picker = "auto"`).
   - Optional `which-key.nvim` group registration, `nvim-cmp`, and `blink.cmp` schema-aware completion sources.
 - **Database Explorer (`1:Catalog | 2:History | 3:Saved`)**:
-  - Lazy hierarchical exploration with real `PK` and `FK` column indicators (both PostgreSQL and SQLite), right-aligned column types & nullability markers, optional `~row` catalog estimates, object counts, per-node stale-response guards, `K` object metadata/DDL preview, FK reference lookup, and fuzzy catalog search (`f` / `:QaeroFindTable`).
+  - Lazy hierarchical exploration with real `PK` and `FK` column indicators (both PostgreSQL and SQLite), right-aligned column types & nullability markers, optional `~row` catalog estimates, object counts, per-node stale-response guards, `K` object metadata/DDL preview, FK reference lookup, and fuzzy catalog search (`f` in Explorer or `:QaeroActions`).
 - **High-Performance Semantic Result Grid**:
   - Viewport-only `nvim_set_decoration_provider` rendering highlights only visible rows — keeping 10,000-row results crisp and memory-lean.
   - Semantic value highlighting clearly distinguishes numbers, strings, booleans, dates/timestamps, `NULL`, empty strings (`""`), JSON, binary, foreign keys, and truncated values — without ever mutating underlying lossless cell values.
-  - Logical cell navigation (`<Tab>`/`<S-Tab>`/`H`/`L`/`0`/`$`/`gc`), non-intrusive selection (`<Space>` rect, `x` cell, `V` row, `C` col), exact-value Copy Menu (`y`: cell, row, column, range, headers, CSV, TSV, JSON, Markdown), Column Management (`c`: resize, auto-fit, hide/restore, reorder, freeze, reset), local SQL `WHERE`-style filtering (`f` / `F`), sorting (`s`), Column Quick Stats (`S`), Pinned Result Snapshots (`p` / `P`), and side-by-side comparison (`:QaeroCompare`).
+  - Logical cell navigation (`<Tab>`/`<S-Tab>`/`H`/`L`/`0`/`$`/`gc`), non-intrusive selection (`<Space>` rect, `x` cell, `V` row, `C` col), exact-value Copy Menu (`y`: cell, row, column, range, headers, CSV, TSV, JSON, Markdown), Column Management (`c`: resize, auto-fit, hide/restore, reorder, freeze, reset), local SQL `WHERE`-style filtering (`f` / `F`), sorting (`s`), Column Quick Stats (`S`), Pinned Result Snapshots (`p` / `P`), and side-by-side comparison (`P` or `:QaeroActions`).
 - **Multi-Mode Record Inspector (`v` / `<CR>`)**:
   - Switch between `1:Record`, `2:JSON` (lossless pretty-printed preserving large `int64`/`numeric` precision), and `3:SQL` (PK-based SQL only when table provenance & PK identity are known).
   - Navigate records with `h`/`l`, search fields with `/`, copy fields (`y`) or records (`Y`), and follow real foreign-key relationships (`gf`) with `<C-o>` back navigation.
@@ -123,29 +123,15 @@ return {
   build = ":QaeroBuild", -- cross-platform (macOS, Linux, Windows)
   cmd = {
     "Qaero",
-    "QaeroDashboard",
     "QaeroActions",
-    "QaeroLayout",
-    "QaeroPin",
-    "QaeroCompare",
-    "QaeroInspect",
     "QaeroConnect",
-    "QaeroConnections",
-    "QaeroAddConnection",
     "QaeroQuery",
-    "QaeroQueryAll",
-    "QaeroScratch",
-    "QaeroExplorer",
-    "QaeroFindTable",
-    "QaeroResults",
-    "QaeroHistory",
-    "QaeroExport",
     "QaeroExplain",
     "QaeroCancel",
   },
   keys = {
-    { "<M-d>", "<cmd>Qaero<cr>", desc = "Qaero: Toggle SQL Studio" },
-    { "<leader>d:", "<cmd>QaeroActions<cr>", desc = "Qaero: Action Palette" },
+    { "<M-d>", "<cmd>Qaero<cr>", desc = "Database Studio" },
+    { "<leader>d:", "<cmd>QaeroActions<cr>", desc = "Database Actions" },
   },
   opts = {
     connections = {
@@ -233,35 +219,26 @@ Run `:checkhealth qaero` after installing to verify Neovim compatibility, `qaero
 
 ---
 
-## Commands
+## Commands & Workflows
 
-| Command | Action |
+Qaero follows a minimal three-layer interaction model: **global Ex commands for top-level operations, the searchable Action Palette (`:QaeroActions`) for contextual operations, and buffer-local keymaps for frequent actions.**
+
+| Command | Purpose |
 | --- | --- |
-| `:Qaero` | Toggle SQL Studio (opens Connection Dashboard on cold start if enabled) |
-| `:QaeroDashboard` | Open compact Connection Dashboard |
-| `:QaeroActions` | Open searchable Contextual Action Palette |
-| `:QaeroLayout [name]` | Switch layout (`studio`, `editor`, `data`, `side_by_side`, `compare`) or presentation (`floating`, `docked`) |
-| `:QaeroMaximize` | Toggle Floating Studio between centered (`90%×88%`) and full-screen |
-| `:QaeroZoom [pane]` | Zoom/unzoom active or specified pane (`editor`, `results`, `sidebar`) |
-| `:QaeroSidebar` / `:QaeroExplorer` | Toggle 3-mode Database Explorer sidebar |
-| `:QaeroOpenFile` | Open current `.sql` buffer inside a Studio tab |
-| `:QaeroTabNew [name]` | Create new persisted SQL tab (`:QaeroTabNext`, `:QaeroTabPrev`, `:QaeroTabRename`, `:QaeroTabClose`, `:QaeroTabStar`) |
-| `:QaeroConnections` | Open Connections Manager dashboard |
-| `:QaeroConnect [profile\|url\|path]` | Connect a profile or quick-connect `postgres://`, `sqlite://`, `./app.db`, `:memory:` |
-| `:QaeroAddConnection` / `Edit` / `Delete` | Manage saved connections with URL paste, `.env` import, and OS Keychain |
-| `:QaeroTestConnection [profile]` | Live connectivity & TLS test with categorized diagnostics |
-| `:QaeroTrustProject` | Inspect and approve hash-verified project `.qaero.json` |
-| `:QaeroDisconnect [profile]` | Disconnect an active profile |
-| `:QaeroQuery` / `:QaeroQueryAll` | Execute current statement / visual selection / complete buffer |
+| `:Qaero` | Open or toggle the SQL Studio workspace (shows Connection Dashboard on cold start if enabled) |
+| `:QaeroActions` | Open the searchable Contextual Action Palette |
+| `:QaeroConnect [target]` | Connect to a saved profile, `postgres://`, `sqlite://`, `./database.db`, or `:memory:` (opens Connections Manager if omitted) |
+| `:QaeroQuery [all]` | Execute the current statement (`:QaeroQuery`), visual selection (`:'<,'>QaeroQuery`), or full buffer (`:QaeroQuery all`) |
 | `:QaeroExplain[!]` | Show `EXPLAIN` plan (`!` runs confirmed `EXPLAIN ANALYZE`) |
-| `:QaeroCancel` | Cancel active query or streaming export |
-| `:QaeroResults` | Focus Results pane |
-| `:QaeroInspect` | Toggle Record Inspector drawer |
-| `:QaeroPin` / `:QaeroCompare` | Pin current result snapshot / Compare two pinned snapshots side-by-side |
-| `:QaeroFindTable [pattern]` | Fuzzy catalog search across tables and views |
-| `:QaeroHistory [query]` | Search local SQLite query history |
-| `:QaeroExport [format]` | Export loaded rows or stream full query (`csv`, `tsv`, `json`, `markdown`) |
-| `:QaeroBuild` | Build `qaero-engine` locally (macOS, Linux, Windows) |
+| `:QaeroCancel` | Cancel an active query or streaming export |
+| `:QaeroBuild` | Build the `qaero-engine` binary cross-platform (macOS, Linux, Windows) |
+
+### Core Workflows
+
+- **Workspace & Layouts**: Toggle Studio with `:Qaero` (`<M-d>`), switch layouts (`studio`, `editor`, `data`, `side_by_side`, `compare`) or toggle floating/docked presentation via `:QaeroActions`, maximize/zoom non-editor panes with `z`/`Z`, and toggle the Explorer sidebar with `<C-b>`. Open a file-backed `.sql` buffer inside Studio via `:QaeroActions` (*Open current SQL file in Studio*) or open a standalone scratchpad outside Studio (*Open standalone SQL scratchpad*).
+- **Connections & Project Trust**: Run `:QaeroConnect development`, `:QaeroConnect ./database.db`, or `:QaeroConnect :memory:` directly, or open the Connections Manager (`:QaeroConnect` with no arguments, or `:QaeroActions` → *Manage connections*) to add (`a`), edit (`e`), test (`t`), disconnect (`x`), delete (`D`), quick-connect URLs (`u`), or inspect and explicitly approve project `.qaero.json` files (`T` or `:QaeroActions` → *Trust project .qaero.json*).
+- **Queries & SQL Tabs**: Run `:QaeroQuery` for the statement under the cursor, `:'<,'>QaeroQuery` for a visual selection, or `:QaeroQuery all` for the entire buffer (explicit `all` is required and rejected if combined with a visual range). Manage Studio tabs with `<leader>dN` (new tab), `<M-h>`/`<M-l>` (switch), `<leader>dR` (rename), `<leader>dS` (star/save), `<leader>dL` (row limit), and `<leader>dW` (close).
+- **Schema Exploration & Results**: Navigate Explorer (`1:Catalog` / `2:History` / `3:Saved`), search tables with `f`, inspect rows in the Record Inspector (`<CR>` / `v`), filter (`f`), sort (`s`), copy exact values (`y`), pin (`p`), compare snapshots (`P` or `:QaeroActions`), and export (`e` or `:QaeroActions`).
 
 ---
 
@@ -270,12 +247,19 @@ Run `:checkhealth qaero` after installing to verify Neovim compatibility, `qaero
 ### Studio Navigation & Tabs
 - `<C-h/j/k/l>`: Spatial focus navigation across Studio panes
 - `<C-b>`: Toggle Database Explorer
+- `<leader>dN`: Create new persisted Studio SQL tab
 - `<M-h>` / `<M-l>` (or `<leader>d[` / `<leader>d]`): Previous / next SQL tab
 - `<leader>d<Tab>`: Switch to most recent SQL tab
 - `<leader>d<` / `<leader>d>`: Reorder active SQL tab left / right
 - `<leader>dR` / `<leader>dS` / `<leader>dL` / `<leader>dW`: Rename / Star / Cycle row limit / Close tab (confirms if modified)
 - `<leader>d:`: Open Contextual Action Palette from SQL editor (`?` stays untouched for normal Vim reverse search!)
 - `z` / `Z` (non-editor panes): Maximize studio / Zoom focused pane
+
+### Connections Manager (`qaero-connections`)
+- `<CR>`: Connect / bind selected profile
+- `a` / `e` / `t` / `x` / `D`: Add / Edit / Test / Disconnect / Delete profile
+- `u` / `T`: Quick-connect URL / Explicitly trust project `.qaero.json`
+- `m` / `A` / `?` / `q`: Profile menu / Contextual Action Palette / Help / Close
 
 ### Database Explorer (`qaero-explorer`)
 - `1` / `2` / `3` (or `H` / `L`): Switch `Catalog` / `History` / `Saved`
@@ -308,7 +292,7 @@ Run `:checkhealth qaero` after installing to verify Neovim compatibility, `qaero
 - `y` / `Y`: Copy exact field value / Copy full lossless record as JSON
 - `/` / `<BS>`: Search fields / Clear search
 - `gf` / `<CR>` / `<C-o>`: Follow foreign key relationship / Navigate back
-- `a` / `?` / `q`: Actions / Help / Close & restore exact grid cell focus
+- `a` / `m` / `?` / `q`: Actions / Help / Close & restore exact grid cell focus
 
 ---
 
@@ -330,8 +314,10 @@ qaero.workspace.set_layout("side_by_side")
 qaero.workspace.set_presentation("docked")
 qaero.workspace.focus("results")
 qaero.workspace.toggle_panel("explorer")
+qaero.workspace.open_file()           -- open current file-backed SQL buffer in Studio
 
 qaero.connections.select()            -- open Connections Manager (qaero.connections() also works)
+qaero.connections.trust_project()     -- sync and explicitly prompt to trust .qaero.json
 qaero.results.inspect()               -- inspect current record
 qaero.results.pin("Baseline")         -- pin current result snapshot
 qaero.statusline()                    -- lualine / statusline component
@@ -387,9 +373,9 @@ Measured locally on Neovim `0.12.7` (Apple Silicon arm64) via `nvim --headless -
 
 ---
 
-## Migration Notes
+## Configuration Compatibility
 
-Existing configurations remain **100% backward compatible**:
+Existing configuration options remain backward compatible:
 - Legacy `ui.layout = "horizontal" | "vertical"` continues to work in standalone split mode and normalizes cleanly to `"studio"` inside SQL Studio.
 - Legacy `ui.float_border`, `ui.studio.sticky_header`, `ui.studio.persist_tabs`, and `ui.studio.sidebar_width` are automatically reconciled with the new `ui.border`, `ui.results.sticky_header`, `ui.persistence.workspace`, and `ui.explorer.width` fields.
 - Calling `require("qaero").connections(opts)` continues to work alongside `require("qaero").connections.select(opts)`.

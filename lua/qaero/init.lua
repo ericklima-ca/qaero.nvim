@@ -77,9 +77,10 @@ function M.zoom(pane)
   require("qaero.ui.workspace").toggle_zoom(pane)
 end
 
----Open the Qaero interactive command menu.
-function M.menu()
-  require("qaero.ui.menu").open_main_menu()
+---Open the searchable Qaero Contextual Action Palette.
+---@param ctx table|nil
+function M.menu(ctx)
+  return require("qaero.core.actions").open_palette(ctx)
 end
 
 ---Structured Actions namespace (`qaero.actions.open()`, `qaero.actions.execute(id)`, `qaero.actions.list()`).
@@ -127,6 +128,9 @@ M.workspace = {
   toggle_panel = function(component)
     return require("qaero.ui.workspace").toggle_panel(component)
   end,
+  open_file = function(buf)
+    return require("qaero.ui.workspace").open_current_file(buf)
+  end,
   get_state = function()
     return require("qaero.ui.layout").get_state()
   end,
@@ -157,6 +161,9 @@ M.connections = setmetatable({
   end,
   delete = function(profile_name)
     return require("qaero.connections").delete_interactive(profile_name)
+  end,
+  trust_project = function(cb)
+    return require("qaero.connections.store").trust_project_interactive(cb)
   end,
   list = function()
     return require("qaero.connections").list_configured()

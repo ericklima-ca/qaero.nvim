@@ -134,6 +134,8 @@ function M.sync(cb)
           p.base_dir = res.project.project_dir
         end
       end
+    else
+      state.project_status = { found = false, trusted = false, profile_names = {}, connections = {} }
     end
 
     if type(res.keychain) == "table" then
@@ -394,6 +396,51 @@ function M.prompt_trust_project(cb)
       vim.notify(string.format("Qaero: Trusted project profiles in %s", ps.project_dir or "."), vim.log.levels.INFO)
       if cb then
         cb(true)
+      end
+    end)
+  end)
+end
+
+---Locate a project-local .qaero.json in `cwd` or any parent directory without spawning the engine.
+---@param cwd string|nil
+---@return string|nil
+function M.find_project_file(cwd)
+  local dir = (cwd and cwd ~= "") and cwd or vim.fn.getcwd()
+  local found = vim.fs.find(".qaero.json", { upward = true, path = dir, type = "file" })
+  return found and found[1] or nil
+end
+
+---Synchronize with engine for the current working directory, verify project .qaero.json status/hash,
+---and prompt the user for explicit approval if untrusted or modified.
+---@param cb fun(trusted: boolean, err: table|nil)|nil
+function M.trust_project_interactive(cb)
+  M.sync(function(err)
+    if err then
+      local msg = require("qaero.security").redact(err.message or "failed to synchronize project profiles")
+      vim.notify("Qaero: Failed to inspect project .qaero.json: " .. msg, vim.log.levels.ERROR)
+      if cb then
+        cb(false, err)
+      end
+      return
+    end
+    local ps = M.project_status()
+    if not ps or not ps.found then
+      vim.notify("Qaero: No .qaero.json found in current directory or parents.", vim.log.levels.INFO)
+      if cb then
+        cb(false, nil)
+      end
+      return
+    end
+    if ps.trusted then
+      vim.notify("Qaero: Project .qaero.json in " .. (ps.project_dir or ".") .. " is already trusted.", vim.log.levels.INFO)
+      if cb then
+        cb(true, nil)
+      end
+      return
+    end
+    M.prompt_trust_project(function(trusted)
+      if cb then
+        cb(trusted == true, nil)
       end
     end)
   end)

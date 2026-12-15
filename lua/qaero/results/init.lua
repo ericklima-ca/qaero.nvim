@@ -76,7 +76,7 @@ local function active_results_win()
   if layout.is_open() then
     return layout.get_win("results_body")
   end
-  if ui.split_win and vim.api.nvim_win_is_valid(ui.split_win) then
+  if ui.split_win and vim.api.nvim_win_is_valid(ui.split_win) and ui.body_buf and vim.api.nvim_win_get_buf(ui.split_win) == ui.body_buf then
     return ui.split_win
   end
   return nil
@@ -656,9 +656,10 @@ local function render_explain_lines(explain_res)
   end
 
   if not explain_res then
+    local explain_key = config.get_effective_keymap("explain", "qaeroexplain") or ":QaeroExplain"
     local el, eh = ui_comp.render_empty_state({
       title = "No EXPLAIN plan yet.",
-      message = "Press <leader>dp for estimated plan or :QaeroExplain! for EXPLAIN ANALYZE.",
+      message = string.format("Run %s for estimated plan or :QaeroExplain! for EXPLAIN ANALYZE.", explain_key),
     })
     return el, eh
   end
@@ -963,7 +964,7 @@ function M.render()
             out.active_pin.truncated and " · TRUNCATED" or ""), "QaeroStatusWarning")
         end
         if rs.truncated then
-          add_b(" " .. icons.get("warn") .. " Result truncated at display limit. Use :QaeroExport (stream) for full results.", "QaeroStatusWarning")
+          add_b(" " .. icons.get("warn") .. " Result truncated at display limit. Press 'e' (or Export results in :QaeroActions) to stream full results.", "QaeroStatusWarning")
         elseif rs.has_more then
           add_b(" " .. icons.get("info") .. " More rows available — press `n` to fetch next batch.", "QaeroHint")
         end
@@ -1010,10 +1011,14 @@ function M.render()
     else
       -- Non-tabular states: standardized Loading / Error / Empty / Command completed
       if out.status == "running" or out.status == "streaming" then
+        local cancel_key = config.get_effective_keymap("cancel", "qaerocancel")
+        local cancel_hint = cancel_key
+            and string.format("Press %s (:QaeroCancel) to cancel.", cancel_key)
+          or "Run :QaeroCancel to cancel."
         body_lines, body_hls = ui_comp.render_loading_state({
           label = out.status == "streaming" and "Streaming results…" or "Running query…",
           detail = out.exec_scope and ("Scope: " .. out.exec_scope) or nil,
-          cancel_hint = "Press <leader>dx (:QaeroCancel) to cancel.",
+          cancel_hint = cancel_hint,
         })
       elseif out.status == "canceled" then
         body_lines, body_hls = ui_comp.render_empty_state({

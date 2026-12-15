@@ -1,7 +1,8 @@
 -- Unified Contextual Action Registry, Searchable Command Palette, and Dynamic Contextual Help.
 -- Single source of truth for Qaero actions across Command Palette, Context Menus,
--- Dynamic Help (`?`), Public Lua API (`qaero.actions`), and Picker integrations.
+-- Dynamic Help (`?`), Public Lua API (`qaero.actions`), Opt-in Keymaps, and Picker integrations.
 
+local config = require("qaero.config")
 local core_state = require("qaero.core.state")
 local picker = require("qaero.ui.picker")
 local ui_comp = require("qaero.ui.components")
@@ -13,7 +14,7 @@ local by_id = {} -- id -> action definition
 local initialized = false
 
 ---Register a contextual action (supports user/plugin extensions too).
----@param def table { id: string, title: string, description?: string, category: string, panes?: string[], keymap?: string, hl?: string, available?: fun(ctx: table): (boolean, string|nil), execute: fun(ctx: table) }
+---@param def table { id: string, title: string, description?: string, category: string, panes?: string[], keymap?: string, pane_keymaps?: table<string, string>, keymap_opt?: string, cmd_hint?: string, hl?: string, available?: fun(ctx: table): (boolean, string|nil), execute: fun(ctx: table) }
 function M.register(def)
   if not def or not def.id or not def.execute then
     return
@@ -31,12 +32,107 @@ function M.register(def)
   by_id[def.id] = def
 end
 
----Detect the active Qaero context (`pane`, `buf`, `win`, `profile`, `has_results`, `pin_count`, etc.).
+local function is_studio_open()
+  local ok_l, layout = pcall(require, "qaero.ui.layout")
+  return ok_l and layout.is_open() == true
+end
+
+local function is_sql_buf(ctx)
+  if ctx.buf and vim.api.nvim_buf_is_valid(ctx.buf) then
+    return vim.bo[ctx.buf].filetype == "sql"
+  end
+  return ctx.ft == "sql"
+end
+
+local function resolve_sql_target(ctx)
+  if is_sql_buf(ctx) then
+    return ctx.buf, ctx.win, ctx.cursor
+  end
+  if is_studio_open() then
+    local tabs = package.loaded["qaero.editor.tabs"]
+    local cur_tab = tabs and tabs.current and tabs.current() or nil
+    if cur_tab and cur_tab.buf and vim.api.nvim_buf_is_valid(cur_tab.buf) then
+      local ed_win = require("qaero.ui.layout").get_win("editor")
+      return cur_tab.buf, ed_win, nil
+    end
+  end
+  return nil, nil, nil
+end
+
+local function explorer_node(ctx)
+  if ctx.node ~= nil then
+    return ctx.node
+  end
+  if ctx.pane == "explorer" and package.loaded["qaero.explorer"] then
+    return require("qaero.explorer").node_at_cursor()
+  end
+  return nil
+end
+
+local function is_relation_node(n)
+  return n ~= nil and (n.kind == "table" or n.kind == "view" or n.kind == "materialized_view")
+end
+
+local function has_active_studio_tab(ctx)
+  if not is_studio_open() then
+    return false
+  end
+  local tabs = package.loaded["qaero.editor.tabs"]
+  if not tabs then
+    return false
+  end
+  if ctx.tab_id and tabs.find_by_id then
+    if tabs.find_by_id(ctx.tab_id) ~= nil then
+      return true
+    end
+  end
+  return tabs.current and tabs.current() ~= nil
+end
+
+local function find_win_for_buf(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local cur = vim.api.nvim_get_current_win()
+  if vim.api.nvim_win_is_valid(cur) and vim.api.nvim_win_get_buf(cur) == buf then
+    return cur
+  end
+  for _, w in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_win_is_valid(w) and vim.api.nvim_win_get_buf(w) == buf then
+      return w
+    end
+  end
+  return nil
+end
+
+---Detect and snapshot the active Qaero execution context (`pane`, `buf`, `win`, `cursor`,
+---`tab_id`, `profile`, `node`, `has_results`, `pin_count`, etc.).
 ---@param overrides table|nil
 ---@return table
 function M.build_context(overrides)
-  local buf = (overrides and overrides.buf) or vim.api.nvim_get_current_buf()
-  local ft = (buf and vim.api.nvim_buf_is_valid(buf)) and vim.bo[buf].filetype or ""
+  local win
+  if overrides and overrides.win and vim.api.nvim_win_is_valid(overrides.win) then
+    win = overrides.win
+  elseif overrides and overrides.buf then
+    win = find_win_for_buf(overrides.buf)
+  else
+    win = vim.api.nvim_get_current_win()
+  end
+
+  local buf = (overrides and overrides.buf)
+    or ((win and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_buf(win) or vim.api.nvim_get_current_buf())
+  local buf_valid = buf ~= nil and vim.api.nvim_buf_is_valid(buf)
+  local ft = buf_valid and vim.bo[buf].filetype or ""
+  local buf_name = buf_valid and vim.api.nvim_buf_get_name(buf) or ""
+
+  local cursor = overrides and overrides.cursor
+  if type(cursor) ~= "table" and win and vim.api.nvim_win_is_valid(win) and buf_valid and vim.api.nvim_win_get_buf(win) == buf then
+    local ok_cur, pos = pcall(vim.api.nvim_win_get_cursor, win)
+    if ok_cur then
+      cursor = pos
+    end
+  end
+
   local pane = overrides and overrides.pane
   if not pane then
     if ft == "qaero-explorer" then
@@ -62,6 +158,22 @@ function M.build_context(overrides)
     end
   end
 
+  local tab_id = (overrides and overrides.tab_id) or (buf_valid and vim.b[buf].qaero_tab_id or nil)
+
+  local node = overrides and overrides.node
+  if node == nil and pane == "explorer" and package.loaded["qaero.explorer"] then
+    node = require("qaero.explorer").node_at_cursor()
+  end
+
+  local profile = overrides and overrides.profile
+  if profile == nil then
+    if node and node.profile then
+      profile = node.profile
+    elseif buf_valid and package.loaded["qaero.connections"] then
+      profile = require("qaero.connections").get_buffer_profile(buf)
+    end
+  end
+
   local results_mod = package.loaded["qaero.results"]
   local rs = results_mod and results_mod.current_result_set and results_mod.current_result_set() or nil
   local has_rows = rs ~= nil and rs.columns ~= nil and #rs.columns > 0
@@ -70,7 +182,14 @@ function M.build_context(overrides)
   local ctx = {
     pane = pane,
     buf = buf,
+    win = win,
+    cursor = cursor,
     ft = ft,
+    buf_name = buf_name,
+    tab_id = tab_id,
+    node = node,
+    profile = profile,
+    studio_open = is_studio_open(),
     has_results = has_rows,
     result_set = rs,
     pin_count = #pins,
@@ -83,6 +202,65 @@ function M.build_context(overrides)
     end
   end
   return ctx
+end
+
+local function normalize_lhs_key(lhs)
+  if type(lhs) ~= "string" or lhs == "" then
+    return nil
+  end
+  return vim.api.nvim_replace_termcodes(lhs, true, true, true)
+end
+
+local function collect_buf_keymaps(buf)
+  if not buf or not vim.api.nvim_buf_is_valid(buf) then
+    return nil
+  end
+  local set = {}
+  for _, km in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+    local k = normalize_lhs_key(km.lhs)
+    if k then
+      set[k] = km
+    end
+  end
+  return set
+end
+
+---Resolve the effective shortcut for an action in `active_pane` and `ctx`,
+---respecting user-customized/disabled global mappings and live buffer-local bindings.
+---@param def table
+---@param active_pane string
+---@param ctx table
+---@param buf_keymaps table|nil
+---@return string|nil
+local function resolve_keymap(def, active_pane, ctx, buf_keymaps)
+  -- 1. Buffer-local pane shortcut (verified against live buffer keymaps when inspecting that pane's buffer)
+  local pane_lhs = def.pane_keymaps and def.pane_keymaps[active_pane] or nil
+  if pane_lhs then
+    if buf_keymaps then
+      local norm = normalize_lhs_key(pane_lhs)
+      if norm and buf_keymaps[norm] then
+        return pane_lhs
+      end
+      -- Buffer-local binding was removed/disabled by the user; fall through to global check
+    else
+      return pane_lhs
+    end
+  end
+
+  -- 2. Global opt-in / user-defined mapping (never fabricates unmapped defaults)
+  if def.keymap_opt or def.cmd_hint then
+    local eff = config.get_effective_keymap(def.keymap_opt or "", def.cmd_hint)
+    if eff and eff ~= "" then
+      return eff
+    end
+  end
+
+  -- 3. Explicit static hint (e.g. `:QaeroExplain!`, `:checkhealth qaero`, or user-registered action keymap)
+  if type(def.keymap) == "string" and def.keymap ~= "" then
+    return def.keymap
+  end
+
+  return nil
 end
 
 local function pane_priority(def, active_pane)
@@ -102,7 +280,7 @@ local function pane_priority(def, active_pane)
   return 4
 end
 
-local function format_active_sql_buffer(buf)
+local function format_active_sql_buffer(buf, win)
   if not buf or not vim.api.nvim_buf_is_valid(buf) then
     ui_comp.notify("No SQL buffer focused to format.", vim.log.levels.WARN)
     return
@@ -123,8 +301,15 @@ local function format_active_sql_buffer(buf)
   end
   -- 3. Try buffer's formatprg if explicitly configured
   if vim.bo[buf].formatprg and vim.bo[buf].formatprg ~= "" then
-    vim.cmd("normal! gggqG")
-    return
+    local target_win = (win and vim.api.nvim_win_is_valid(win) and vim.api.nvim_win_get_buf(win) == buf)
+        and win
+      or find_win_for_buf(buf)
+    if target_win then
+      vim.api.nvim_win_call(target_win, function()
+        vim.cmd("normal! gggqG")
+      end)
+      return
+    end
   end
   ui_comp.notify("No SQL formatter configured (install conform.nvim, an SQL LSP, or set 'formatprg').", vim.log.levels.INFO)
 end
@@ -144,24 +329,23 @@ local function ensure_builtin_actions()
     description = "Run the SQL statement under the cursor",
     category = "Query",
     panes = { "editor", "global" },
-    keymap = "<leader>dq",
+    keymap_opt = "query",
+    cmd_hint = "qaeroquery",
     hl = "QaeroConnectionActive",
     available = function(ctx)
-      if ctx.pane == "editor" or ctx.ft == "sql" then
-        return true
-      end
-      local tabs = package.loaded["qaero.editor.tabs"]
-      if tabs and tabs.current and tabs.current() then
-        return true
-      end
-      return false, "Open or focus a SQL buffer first"
+      local target_buf = resolve_sql_target(ctx)
+      return target_buf ~= nil, "Open or focus a SQL buffer first"
     end,
-    execute = function()
-      local layout = require("qaero.ui.layout")
-      if layout.is_open() and vim.bo[vim.api.nvim_get_current_buf()].filetype ~= "sql" then
-        layout.focus("editor")
+    execute = function(ctx)
+      local target_buf, target_win, target_cursor = resolve_sql_target(ctx)
+      if not target_buf then
+        return
       end
-      require("qaero.editor").execute_current({})
+      require("qaero.editor").execute_current({
+        buf = target_buf,
+        win = target_win,
+        cursor = target_cursor,
+      })
     end,
   })
   reg({
@@ -170,12 +354,13 @@ local function ensure_builtin_actions()
     description = "Run all statements in the active SQL buffer",
     category = "Query",
     panes = { "editor" },
-    keymap = "<leader>da",
+    keymap_opt = "query_all",
+    cmd_hint = "qaeroquery all",
     available = function(ctx)
-      return ctx.pane == "editor" or ctx.ft == "sql", "Focus a SQL editor buffer first"
+      return is_sql_buf(ctx), "Focus a SQL editor buffer first"
     end,
-    execute = function()
-      require("qaero.editor").execute_buffer()
+    execute = function(ctx)
+      require("qaero.editor").execute_buffer({ buf = ctx.buf })
     end,
   })
   reg({
@@ -184,12 +369,17 @@ local function ensure_builtin_actions()
     description = "Inspect estimated execution plan (non-executing)",
     category = "Query",
     panes = { "editor", "global" },
-    keymap = "<leader>dp",
+    keymap_opt = "explain",
+    cmd_hint = "qaeroexplain",
     available = function(ctx)
-      return ctx.pane == "editor" or ctx.ft == "sql", "Focus a SQL editor buffer first"
+      return is_sql_buf(ctx), "Focus a SQL editor buffer first"
     end,
-    execute = function()
-      require("qaero.editor").explain({})
+    execute = function(ctx)
+      require("qaero.editor").explain({
+        buf = ctx.buf,
+        win = ctx.win,
+        cursor = ctx.cursor,
+      })
     end,
   })
   reg({
@@ -198,12 +388,18 @@ local function ensure_builtin_actions()
     description = "Execute statement and capture actual timing plan",
     category = "Query",
     panes = { "editor" },
+    cmd_hint = "qaeroexplain!",
     keymap = ":QaeroExplain!",
     available = function(ctx)
-      return ctx.pane == "editor" or ctx.ft == "sql", "Focus a SQL editor buffer first"
+      return is_sql_buf(ctx), "Focus a SQL editor buffer first"
     end,
-    execute = function()
-      require("qaero.editor").explain({ bang = true })
+    execute = function(ctx)
+      require("qaero.editor").explain({
+        buf = ctx.buf,
+        win = ctx.win,
+        cursor = ctx.cursor,
+        bang = true,
+      })
     end,
   })
   reg({
@@ -213,24 +409,24 @@ local function ensure_builtin_actions()
     category = "Query",
     panes = { "editor" },
     available = function(ctx)
-      return ctx.pane == "editor" or ctx.ft == "sql", "Focus a SQL editor buffer first"
+      return is_sql_buf(ctx), "Focus a SQL editor buffer first"
     end,
     execute = function(ctx)
-      format_active_sql_buffer(ctx.buf)
+      format_active_sql_buffer(ctx.buf, ctx.win)
     end,
   })
   reg({
     id = "query.save",
     title = "Save / Star current query",
-    description = "Save query tab into Favorites (Saved queries)",
+    description = "Save Studio SQL tab into Favorites (Saved queries)",
     category = "Query",
     panes = { "editor" },
-    keymap = "<leader>dS",
+    pane_keymaps = { editor = "<leader>dS" },
     available = function(ctx)
-      return ctx.pane == "editor" or ctx.ft == "sql", "Focus a SQL editor tab first"
+      return has_active_studio_tab(ctx), "Open a SQL tab in SQL Studio first"
     end,
-    execute = function()
-      require("qaero.editor.tabs").toggle_star()
+    execute = function(ctx)
+      require("qaero.editor.tabs").toggle_star(ctx.tab_id)
     end,
   })
   reg({
@@ -239,7 +435,8 @@ local function ensure_builtin_actions()
     description = "Abort currently running query or streaming export",
     category = "Query",
     panes = { "editor", "results", "global" },
-    keymap = "<leader>dx",
+    keymap_opt = "cancel",
+    cmd_hint = "qaerocancel",
     hl = "QaeroStatusWarning",
     available = function()
       return true
@@ -256,7 +453,8 @@ local function ensure_builtin_actions()
     description = "Open or minimize the integrated Qaero workspace",
     category = "Workspace",
     panes = { "global", "editor", "explorer", "results" },
-    keymap = "<M-d>",
+    keymap_opt = "toggle",
+    cmd_hint = "qaero",
     execute = function()
       require("qaero.ui.workspace").toggle()
     end,
@@ -267,9 +465,25 @@ local function ensure_builtin_actions()
     description = "Quick-access recent & favorite connections",
     category = "Workspace",
     panes = { "global", "editor", "explorer", "results", "connections" },
-    keymap = ":QaeroDashboard",
     execute = function()
       require("qaero.connections.dashboard").open()
+    end,
+  })
+  reg({
+    id = "workspace.open_file",
+    title = "Open current SQL file in Studio",
+    description = "Load the active file-backed SQL buffer into a Studio tab",
+    category = "Workspace",
+    panes = { "global", "editor" },
+    available = function(ctx)
+      local ws = require("qaero.ui.workspace")
+      if not ws.is_sql_file_buffer(ctx.buf) then
+        return false, "Focus a file-backed SQL buffer (.sql) first"
+      end
+      return true
+    end,
+    execute = function(ctx)
+      require("qaero.ui.workspace").open_current_file(ctx.buf)
     end,
   })
   reg({
@@ -278,7 +492,6 @@ local function ensure_builtin_actions()
     description = "Switch between studio, editor, data, side_by_side, compare",
     category = "Workspace",
     panes = { "global", "editor", "explorer", "results", "inspector" },
-    keymap = ":QaeroLayout",
     execute = function()
       local layouts = {
         { id = "studio", label = "Studio (Explorer + Editor + Results)", category = "Layout" },
@@ -348,8 +561,14 @@ local function ensure_builtin_actions()
     id = "workspace.toggle_explorer",
     title = "Toggle Database Explorer",
     category = "Workspace",
-    panes = { "global", "editor", "explorer", "results" },
-    keymap = "<C-b>",
+    panes = { "global", "editor", "explorer", "results", "inspector" },
+    pane_keymaps = {
+      editor = "<C-b>",
+      explorer = "<C-b>",
+      results = "<C-b>",
+      inspector = "<C-b>",
+    },
+    keymap_opt = "explorer",
     execute = function()
       require("qaero.ui.workspace").toggle_panel("explorer")
     end,
@@ -359,7 +578,11 @@ local function ensure_builtin_actions()
     title = "Maximize / Restore Floating Studio",
     category = "Workspace",
     panes = { "explorer", "results", "inspector", "global" },
-    keymap = "z",
+    pane_keymaps = {
+      explorer = "z",
+      results = "z",
+      inspector = "z",
+    },
     execute = function()
       require("qaero.ui.workspace").toggle_maximize()
     end,
@@ -369,27 +592,59 @@ local function ensure_builtin_actions()
     title = "Zoom / Unzoom active pane",
     category = "Workspace",
     panes = { "explorer", "results", "inspector", "global" },
-    keymap = "Z",
+    pane_keymaps = {
+      explorer = "Z",
+      results = "Z",
+      inspector = "Z",
+    },
     execute = function()
       require("qaero.ui.workspace").toggle_zoom()
     end,
   })
 
-  -- ===== TABS =====
+  -- ===== TABS & SCRATCHPAD =====
   reg({
     id = "tab.new",
-    title = "New SQL query tab",
+    title = "New Studio SQL tab",
+    description = "Create a new persisted SQL tab inside SQL Studio",
     category = "Tabs",
-    panes = { "editor", "explorer", "global" },
-    keymap = ":QaeroTabNew",
-    execute = function() require("qaero.editor").open_scratch() end,
+    panes = { "editor", "explorer", "results", "inspector" },
+    pane_keymaps = {
+      editor = "<leader>dN",
+      explorer = "n",
+    },
+    available = function()
+      return is_studio_open(), "Open SQL Studio first (:Qaero)"
+    end,
+    execute = function(ctx)
+      local tabs = require("qaero.editor.tabs")
+      tabs.new_tab(ctx.profile and { profile = ctx.profile } or nil)
+      require("qaero.ui.layout").focus("editor")
+    end,
+  })
+  reg({
+    id = "editor.open_scratch",
+    title = "Open standalone SQL scratchpad",
+    description = "Create a standalone SQL buffer outside SQL Studio",
+    category = "Tabs",
+    panes = { "global", "editor", "explorer" },
+    keymap_opt = "scratch",
+    execute = function(ctx)
+      require("qaero.editor").open_scratch({
+        force_split = true,
+        profile = ctx.profile,
+      })
+    end,
   })
   reg({
     id = "tab.next",
     title = "Next query tab",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<M-l>",
+    pane_keymaps = { editor = "<M-l>" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
     execute = function() require("qaero.editor.tabs").next_tab() end,
   })
   reg({
@@ -397,7 +652,10 @@ local function ensure_builtin_actions()
     title = "Previous query tab",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<M-h>",
+    pane_keymaps = { editor = "<M-h>" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
     execute = function() require("qaero.editor.tabs").prev_tab() end,
   })
   reg({
@@ -405,7 +663,10 @@ local function ensure_builtin_actions()
     title = "Switch to recent query tab",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>d<Tab>",
+    pane_keymaps = { editor = "<leader>d<Tab>" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
     execute = function() require("qaero.editor.tabs").switch_recent() end,
   })
   reg({
@@ -413,7 +674,10 @@ local function ensure_builtin_actions()
     title = "Move query tab left",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>d<",
+    pane_keymaps = { editor = "<leader>d<" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
     execute = function() require("qaero.editor.tabs").move_tab(-1) end,
   })
   reg({
@@ -421,7 +685,10 @@ local function ensure_builtin_actions()
     title = "Move query tab right",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>d>",
+    pane_keymaps = { editor = "<leader>d>" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
     execute = function() require("qaero.editor.tabs").move_tab(1) end,
   })
   reg({
@@ -429,24 +696,33 @@ local function ensure_builtin_actions()
     title = "Rename query tab",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>dR",
-    execute = function() require("qaero.editor.tabs").rename_tab() end,
+    pane_keymaps = { editor = "<leader>dR" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
+    execute = function(ctx) require("qaero.editor.tabs").rename_tab(ctx.tab_id) end,
   })
   reg({
     id = "tab.cycle_limit",
     title = "Cycle tab display row limit (100 / 1000 / 10000)",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>dL",
-    execute = function() require("qaero.editor.tabs").cycle_limit() end,
+    pane_keymaps = { editor = "<leader>dL" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
+    execute = function(ctx) require("qaero.editor.tabs").cycle_limit(ctx.tab_id) end,
   })
   reg({
     id = "tab.close",
     title = "Close query tab",
     category = "Tabs",
     panes = { "editor" },
-    keymap = "<leader>dW",
-    execute = function() require("qaero.editor.tabs").close_tab() end,
+    pane_keymaps = { editor = "<leader>dW" },
+    available = function(ctx)
+      return has_active_studio_tab(ctx), "Open SQL Studio first (:Qaero)"
+    end,
+    execute = function(ctx) require("qaero.editor.tabs").close_tab(ctx.tab_id) end,
   })
 
   -- ===== CONNECTIONS =====
@@ -456,12 +732,28 @@ local function ensure_builtin_actions()
     description = "Connect, test, add, edit, or delete database profiles",
     category = "Connections",
     panes = { "global", "dashboard", "connections", "explorer", "editor" },
-    keymap = "<leader>dc",
+    pane_keymaps = {
+      dashboard = "c",
+      explorer = "M",
+    },
+    keymap_opt = "connect",
+    cmd_hint = "qaeroconnect",
     hl = "QaeroConnectionActive",
-    execute = function()
-      local cur_buf = vim.api.nvim_get_current_buf()
-      local bind_buf = (vim.bo[cur_buf].filetype == "sql") and cur_buf or nil
+    execute = function(ctx)
+      local bind_buf = is_sql_buf(ctx) and ctx.buf or nil
       require("qaero.connections.manager").open({ bind_buf = bind_buf })
+    end,
+  })
+  reg({
+    id = "connection.quick_connect",
+    title = "Quick-connect URL or SQLite path",
+    description = "Connect ephemerally via postgres://, sqlite://, .db path, or :memory:",
+    category = "Connections",
+    panes = { "global", "dashboard", "connections", "explorer", "editor" },
+    pane_keymaps = { connections = "u" },
+    execute = function(ctx)
+      local bind_buf = is_sql_buf(ctx) and ctx.buf or nil
+      require("qaero.connections.manager").quick_connect_prompt(bind_buf)
     end,
   })
   reg({
@@ -470,9 +762,14 @@ local function ensure_builtin_actions()
     description = "Interactive wizard, URL paste, or project .env import",
     category = "Connections",
     panes = { "dashboard", "connections", "explorer", "global" },
-    keymap = ":QaeroAddConnection",
-    execute = function()
-      require("qaero.connections").add_interactive()
+    pane_keymaps = {
+      dashboard = "n",
+      connections = "a",
+      explorer = "a",
+    },
+    execute = function(ctx)
+      local bind_buf = is_sql_buf(ctx) and ctx.buf or nil
+      require("qaero.connections").add_interactive({ bind_buf = bind_buf })
     end,
   })
   reg({
@@ -480,8 +777,40 @@ local function ensure_builtin_actions()
     title = "Edit connection profile",
     category = "Connections",
     panes = { "dashboard", "connections", "explorer", "global" },
+    pane_keymaps = {
+      dashboard = "e",
+      connections = "e",
+      explorer = "e",
+    },
+    available = function(ctx)
+      return (ctx.profile ~= nil) or (#require("qaero.connections").list_configured() > 0), "No configured connections"
+    end,
     execute = function(ctx)
       require("qaero.connections").edit_interactive(ctx.profile)
+    end,
+  })
+  reg({
+    id = "connection.delete",
+    title = "Delete connection profile",
+    description = "Remove a saved user, project, or ephemeral connection profile",
+    category = "Connections",
+    panes = { "dashboard", "connections", "explorer", "global" },
+    pane_keymaps = {
+      connections = "D",
+      explorer = "D",
+    },
+    available = function(ctx)
+      local conns = require("qaero.connections")
+      if ctx.profile then
+        local cfg = conns.get_profile_config(ctx.profile)
+        if cfg and cfg._source ~= "config" then
+          return true
+        end
+      end
+      return #conns.list_deletable() > 0, "No saved/project/session connections to delete"
+    end,
+    execute = function(ctx)
+      require("qaero.connections").delete_interactive(ctx.profile)
     end,
   })
   reg({
@@ -489,16 +818,16 @@ local function ensure_builtin_actions()
     title = "Test connection & TLS",
     category = "Connections",
     panes = { "dashboard", "connections", "explorer" },
-    keymap = "t",
+    pane_keymaps = {
+      dashboard = "t",
+      connections = "t",
+      explorer = "t",
+    },
     available = function(ctx)
       return (ctx.profile ~= nil) or (#require("qaero.connections").list_configured() > 0), "No configured connections"
     end,
     execute = function(ctx)
-      if ctx.profile then
-        require("qaero.connections").test(ctx.profile)
-      else
-        require("qaero.commands").dispatch("test_connection", {})
-      end
+      require("qaero.connections").test_interactive(ctx.profile)
     end,
   })
   reg({
@@ -506,15 +835,37 @@ local function ensure_builtin_actions()
     title = "Disconnect active profile",
     category = "Connections",
     panes = { "connections", "explorer", "global" },
-    available = function()
-      return #require("qaero.connections").list_active() > 0, "No active connections"
+    pane_keymaps = {
+      connections = "x",
+      explorer = "x",
+    },
+    available = function(ctx)
+      local conns = require("qaero.connections")
+      if ctx.profile and conns.get_active(ctx.profile) then
+        return true
+      end
+      return #conns.list_active() > 0, "No active connections"
     end,
     execute = function(ctx)
-      if ctx.profile then
-        require("qaero.connections").disconnect(ctx.profile)
-      else
-        require("qaero.commands").dispatch("disconnect", {})
-      end
+      require("qaero.connections").disconnect_interactive(ctx.profile)
+    end,
+  })
+  reg({
+    id = "connection.trust_project",
+    title = "Trust project .qaero.json",
+    description = "Sync and explicitly approve project-local database profiles",
+    category = "Connections",
+    panes = { "global", "dashboard", "connections", "explorer" },
+    pane_keymaps = { connections = "T" },
+    hl = "QaeroStatusWarning",
+    available = function()
+      -- Always perform a live upward filesystem check rather than trusting cached project status,
+      -- so directory changes and edits to .qaero.json are never masked by stale state.
+      local found = require("qaero.connections.store").find_project_file()
+      return found ~= nil, "No .qaero.json found in current directory or parents"
+    end,
+    execute = function()
+      require("qaero.connections.store").trust_project_interactive()
     end,
   })
 
@@ -525,7 +876,8 @@ local function ensure_builtin_actions()
     description = "Fuzzy search tables, views, and objects across schemas",
     category = "Explorer",
     panes = { "explorer", "editor", "global" },
-    keymap = "<leader>dt",
+    pane_keymaps = { explorer = "f" },
+    keymap_opt = "find_table",
     execute = function()
       require("qaero.explorer").find_table("")
     end,
@@ -535,16 +887,14 @@ local function ensure_builtin_actions()
     title = "Browse table records",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "o",
+    pane_keymaps = { explorer = "o" },
     available = function(ctx)
-      local n = ctx.node or (package.loaded["qaero.explorer"] and require("qaero.explorer").node_at_cursor())
-      return n ~= nil and (n.kind == "table" or n.kind == "view" or n.kind == "materialized_view"), "Select a table or view in Explorer"
+      return is_relation_node(explorer_node(ctx)), "Select a table or view in Explorer"
     end,
     execute = function(ctx)
-      local exp = require("qaero.explorer")
-      local n = ctx.node or exp.node_at_cursor()
+      local n = explorer_node(ctx)
       if n then
-        exp.browse_object(n.profile, n.kind, n.schema, n.name)
+        require("qaero.explorer").browse_object(n.profile, n.kind, n.schema, n.name)
       end
     end,
   })
@@ -553,13 +903,12 @@ local function ensure_builtin_actions()
     title = "Inspect object metadata & DDL",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "K",
+    pane_keymaps = { explorer = "K" },
     available = function(ctx)
-      local n = ctx.node or (package.loaded["qaero.explorer"] and require("qaero.explorer").node_at_cursor())
-      return n ~= nil, "Select an object in Explorer"
+      return explorer_node(ctx) ~= nil, "Select an object in Explorer"
     end,
-    execute = function()
-      require("qaero.explorer").inspect_cursor()
+    execute = function(ctx)
+      require("qaero.explorer").inspect_cursor(explorer_node(ctx))
     end,
   })
   reg({
@@ -567,13 +916,12 @@ local function ensure_builtin_actions()
     title = "Copy qualified identifier",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "y",
+    pane_keymaps = { explorer = "y" },
     available = function(ctx)
-      local n = ctx.node or (package.loaded["qaero.explorer"] and require("qaero.explorer").node_at_cursor())
-      return n ~= nil, "Select an object in Explorer"
+      return explorer_node(ctx) ~= nil, "Select an object in Explorer"
     end,
-    execute = function()
-      require("qaero.explorer").copy_cursor_name()
+    execute = function(ctx)
+      require("qaero.explorer").copy_cursor_name(explorer_node(ctx))
     end,
   })
   reg({
@@ -581,13 +929,12 @@ local function ensure_builtin_actions()
     title = "Generate SQL template (SELECT/INSERT/UPDATE/DELETE)",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "g",
+    pane_keymaps = { explorer = "g" },
     available = function(ctx)
-      local n = ctx.node or (package.loaded["qaero.explorer"] and require("qaero.explorer").node_at_cursor())
-      return n ~= nil and (n.kind == "table" or n.kind == "view" or n.kind == "materialized_view"), "Select a table or view in Explorer"
+      return is_relation_node(explorer_node(ctx)), "Select a table or view in Explorer"
     end,
-    execute = function()
-      require("qaero.explorer").generate_sql_cursor()
+    execute = function(ctx)
+      require("qaero.explorer").generate_sql_cursor(explorer_node(ctx))
     end,
   })
   reg({
@@ -595,9 +942,9 @@ local function ensure_builtin_actions()
     title = "Refresh explorer metadata",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "R",
-    execute = function()
-      require("qaero.explorer").refresh_cursor()
+    pane_keymaps = { explorer = "R" },
+    execute = function(ctx)
+      require("qaero.explorer").refresh_cursor(explorer_node(ctx))
     end,
   })
   reg({
@@ -605,7 +952,7 @@ local function ensure_builtin_actions()
     title = "Widen explorer sidebar",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = ">",
+    pane_keymaps = { explorer = ">" },
     execute = function()
       require("qaero.ui.layout").resize_sidebar(4)
       require("qaero.explorer").render()
@@ -616,7 +963,7 @@ local function ensure_builtin_actions()
     title = "Narrow explorer sidebar",
     category = "Explorer",
     panes = { "explorer" },
-    keymap = "<",
+    pane_keymaps = { explorer = "<" },
     execute = function()
       require("qaero.ui.layout").resize_sidebar(-4)
       require("qaero.explorer").render()
@@ -625,11 +972,54 @@ local function ensure_builtin_actions()
 
   -- ===== RESULTS =====
   reg({
+    id = "results.open",
+    title = "Focus Results pane",
+    description = "Focus the active query results, explain plan, messages, or runs pane",
+    category = "Results",
+    panes = { "global", "editor", "explorer", "inspector" },
+    keymap_opt = "results",
+    available = function(ctx)
+      if ctx.has_results or (ctx.pin_count or 0) > 0 then
+        return true
+      end
+      if is_studio_open() then
+        local layout = require("qaero.ui.layout")
+        if layout.get_win("results_body") ~= nil then
+          return true
+        end
+      end
+      local results_mod = package.loaded["qaero.results"]
+      if results_mod and results_mod.get_state then
+        local st = results_mod.get_state()
+        if
+          (st.win and vim.api.nvim_win_is_valid(st.win))
+          or st.status == "running"
+          or st.status == "streaming"
+          or st.status == "error"
+          or st.explain ~= nil
+          or #(st.result_sets or {}) > 0
+          or #(st.messages or {}) > 0
+          or #(st.runs or {}) > 0
+        then
+          return true
+        end
+      end
+      return false, "Run a query or open SQL Studio first"
+    end,
+    execute = function()
+      local layout = require("qaero.ui.layout")
+      if layout.is_open() and not layout.get_win("results_body") then
+        require("qaero.ui.workspace").set_layout("studio")
+      end
+      require("qaero.results").open(true)
+    end,
+  })
+  reg({
     id = "results.inspect",
     title = "Inspect record / cell",
     category = "Results",
     panes = { "results" },
-    keymap = "<CR>",
+    pane_keymaps = { results = "<CR>" },
     available = function(ctx)
       return ctx.has_results, "Run a query that returns rows first"
     end,
@@ -642,7 +1032,7 @@ local function ensure_builtin_actions()
     title = "Toggle Record Inspector drawer",
     category = "Results",
     panes = { "results", "inspector" },
-    keymap = "v",
+    pane_keymaps = { results = "v", inspector = "v" },
     execute = function()
       require("qaero.results").toggle_inspector()
     end,
@@ -652,7 +1042,7 @@ local function ensure_builtin_actions()
     title = "Filter loaded rows (local SQL predicate or text)",
     category = "Results",
     panes = { "results" },
-    keymap = "f",
+    pane_keymaps = { results = "f" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -665,7 +1055,7 @@ local function ensure_builtin_actions()
     title = "Clear local filter",
     category = "Results",
     panes = { "results" },
-    keymap = "F",
+    pane_keymaps = { results = "F" },
     available = function(ctx)
       return ctx.result_set ~= nil and ctx.result_set.filter_text ~= nil and ctx.result_set.filter_text ~= "", "No active filter"
     end,
@@ -678,7 +1068,7 @@ local function ensure_builtin_actions()
     title = "Sort loaded rows by current column",
     category = "Results",
     panes = { "results" },
-    keymap = "s",
+    pane_keymaps = { results = "s" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -691,7 +1081,7 @@ local function ensure_builtin_actions()
     title = "Copy menu (cell / row / col / range / CSV / TSV / JSON / MD)",
     category = "Results",
     panes = { "results" },
-    keymap = "y",
+    pane_keymaps = { results = "y" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -704,7 +1094,7 @@ local function ensure_builtin_actions()
     title = "Manage columns (resize / hide / reorder / freeze / reset)",
     category = "Results",
     panes = { "results" },
-    keymap = "c",
+    pane_keymaps = { results = "c" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -717,7 +1107,7 @@ local function ensure_builtin_actions()
     title = "Column quick statistics (min / max / avg / nulls / distinct)",
     category = "Results",
     panes = { "results" },
-    keymap = "S",
+    pane_keymaps = { results = "S" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -731,7 +1121,7 @@ local function ensure_builtin_actions()
     description = "Retain snapshot in memory for later reference or side-by-side comparison",
     category = "Results",
     panes = { "results" },
-    keymap = "p",
+    pane_keymaps = { results = "p" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -744,7 +1134,7 @@ local function ensure_builtin_actions()
     title = "Manage / View pinned result snapshots",
     category = "Results",
     panes = { "results", "global" },
-    keymap = "P",
+    pane_keymaps = { results = "P" },
     available = function(ctx)
       return (ctx.pin_count or 0) > 0, "No pinned result snapshots yet"
     end,
@@ -757,7 +1147,8 @@ local function ensure_builtin_actions()
     title = "Export results (CSV / TSV / JSON / Markdown)",
     category = "Results",
     panes = { "results", "global" },
-    keymap = "e",
+    pane_keymaps = { results = "e" },
+    keymap_opt = "export",
     hl = "QaeroConnectionActive",
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
@@ -771,7 +1162,7 @@ local function ensure_builtin_actions()
     title = "Fetch next batch of rows from server",
     category = "Results",
     panes = { "results" },
-    keymap = "n",
+    pane_keymaps = { results = "n" },
     available = function(ctx)
       return ctx.result_set ~= nil and ctx.result_set.has_more == true, "All available rows already fetched"
     end,
@@ -784,7 +1175,7 @@ local function ensure_builtin_actions()
     title = "Jump to column...",
     category = "Results",
     panes = { "results" },
-    keymap = "gc",
+    pane_keymaps = { results = "gc" },
     available = function(ctx)
       return ctx.has_results, "No tabular results loaded"
     end,
@@ -799,7 +1190,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Record view",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "1",
+    pane_keymaps = { inspector = "1" },
     execute = function() require("qaero.results.drawer").set_mode("record") end,
   })
   reg({
@@ -807,7 +1198,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Pretty JSON view",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "2",
+    pane_keymaps = { inspector = "2" },
     execute = function() require("qaero.results.drawer").set_mode("json") end,
   })
   reg({
@@ -815,7 +1206,7 @@ local function ensure_builtin_actions()
     title = "Inspector: SQL reference view",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "3",
+    pane_keymaps = { inspector = "3" },
     execute = function() require("qaero.results.drawer").set_mode("sql") end,
   })
   reg({
@@ -823,7 +1214,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Previous record",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "h",
+    pane_keymaps = { inspector = "h" },
     execute = function() require("qaero.results.drawer").step_record(-1) end,
   })
   reg({
@@ -831,7 +1222,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Next record",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "l",
+    pane_keymaps = { inspector = "l" },
     execute = function() require("qaero.results.drawer").step_record(1) end,
   })
   reg({
@@ -839,7 +1230,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Copy field value",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "y",
+    pane_keymaps = { inspector = "y" },
     execute = function() require("qaero.results.drawer").copy_field() end,
   })
   reg({
@@ -847,7 +1238,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Copy full record (JSON)",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "Y",
+    pane_keymaps = { inspector = "Y" },
     execute = function() require("qaero.results.drawer").copy_record() end,
   })
   reg({
@@ -855,7 +1246,7 @@ local function ensure_builtin_actions()
     title = "Inspector: Search fields",
     category = "Inspector",
     panes = { "inspector" },
-    keymap = "/",
+    pane_keymaps = { inspector = "/" },
     execute = function() require("qaero.results.drawer").search_fields() end,
   })
 
@@ -865,7 +1256,8 @@ local function ensure_builtin_actions()
     title = "Search query history",
     category = "Workspace",
     panes = { "global", "editor", "dashboard" },
-    keymap = "<leader>dh",
+    pane_keymaps = { dashboard = "h" },
+    keymap_opt = "history",
     execute = function() require("qaero.history").search("") end,
   })
   reg({
@@ -873,6 +1265,7 @@ local function ensure_builtin_actions()
     title = "Run Qaero health diagnostics",
     category = "Workspace",
     panes = { "global", "dashboard" },
+    pane_keymaps = { dashboard = "d" },
     keymap = ":checkhealth qaero",
     execute = function() vim.cmd("checkhealth qaero") end,
   })
@@ -881,7 +1274,13 @@ local function ensure_builtin_actions()
     title = "Show contextual shortcuts help",
     category = "Workspace",
     panes = { "explorer", "results", "inspector", "dashboard", "connections", "global" },
-    keymap = "?",
+    pane_keymaps = {
+      explorer = "?",
+      results = "?",
+      inspector = "?",
+      dashboard = "?",
+      connections = "?",
+    },
     execute = function(ctx) M.show_help(ctx.pane, ctx) end,
   })
 end
@@ -924,6 +1323,7 @@ function M.list(ctx, opts)
   opts = opts or {}
   ctx = M.build_context(ctx)
   local active_pane = opts.only_pane or ctx.pane
+  local buf_keymaps = (ctx.pane == active_pane) and collect_buf_keymaps(ctx.buf) or nil
   local out = {}
 
   for idx, def in ipairs(registry) do
@@ -931,14 +1331,15 @@ function M.list(ctx, opts)
     if (not opts.only_pane) or prio == 1 then
       local avail, reason = M.is_available(def.id, ctx)
       if avail or opts.include_unavailable then
+        local km = resolve_keymap(def, active_pane, ctx, buf_keymaps)
         out[#out + 1] = {
           id = def.id,
           title = def.title,
           label = def.title,
           description = def.description,
           category = def.category,
-          keymap = def.keymap,
-          meta = avail and (def.keymap or "") or ("(unavailable: " .. (reason or "n/a") .. ")"),
+          keymap = km,
+          meta = avail and (km or "") or ("(unavailable: " .. (reason or "n/a") .. ")"),
           hl = def.hl,
           available = avail,
           reason = reason,
@@ -986,6 +1387,8 @@ function M.execute(id, ctx)
 end
 
 ---Open the searchable, contextual Qaero Command Palette.
+---Captures and preserves the originating window, buffer, cursor, tab, profile, and explorer node
+---so invoking an action never targets the picker buffer or an unintended SQL tab.
 ---@param ctx table|nil
 function M.open_palette(ctx)
   ensure_builtin_actions()
@@ -999,12 +1402,25 @@ function M.open_palette(ctx)
     format_category = function(it) return it.category or "" end,
   }, function(chosen)
     if chosen and chosen.id then
+      if full_ctx.win and vim.api.nvim_win_is_valid(full_ctx.win) and vim.api.nvim_get_current_win() ~= full_ctx.win then
+        pcall(vim.api.nvim_set_current_win, full_ctx.win)
+      end
       M.execute(chosen.id, full_ctx)
     end
   end)
 end
 
----Dynamically build and open Contextual Help (`?`) from the Action Registry for `pane`.
+local PANE_PALETTE_KEYS = {
+  explorer = "A",
+  connections = "A",
+  results = "a",
+  inspector = "a",
+  dashboard = "a",
+  editor = "<leader>d:",
+}
+
+---Dynamically build and open Contextual Help (`?`) from the Action Registry for `pane`,
+---displaying only effective shortcuts active in the current context.
 ---@param pane string|nil
 ---@param ctx table|nil
 function M.show_help(pane, ctx)
@@ -1012,6 +1428,7 @@ function M.show_help(pane, ctx)
   local full_ctx = M.build_context(ctx)
   local target_pane = pane or full_ctx.pane or "global"
   local actions = M.list(full_ctx, { only_pane = target_pane, include_unavailable = true })
+  local buf_keymaps = (full_ctx.pane == target_pane) and collect_buf_keymaps(full_ctx.buf) or nil
 
   -- Group by category preserving registration order
   local by_cat = {}
@@ -1038,19 +1455,57 @@ function M.show_help(pane, ctx)
     sections[#sections + 1] = { title = cat:upper(), items = by_cat[cat] }
   end
 
-  -- Append universal pane navigation section
-  sections[#sections + 1] = {
-    title = "WORKSPACE NAVIGATION",
-    items = {
-      { key = "<C-h/j/k/l>", label = "Move focus between Studio panes" },
-      { key = "<C-b>", label = "Toggle Database Explorer", action = function() require("qaero.ui.workspace").toggle_panel("explorer") end },
-      { key = "a", label = "Open searchable Contextual Action Palette", action = function() M.open_palette(full_ctx) end },
-      { key = "q", label = "Hide Studio or close active popup" },
-    },
-  }
+  -- Append pane-accurate workspace navigation section verified against active buffer mappings
+  local nav_items = {}
+  local is_studio_pane = target_pane == "explorer" or target_pane == "results" or target_pane == "inspector" or target_pane == "editor"
+  local function has_buf_key(lhs)
+    if not buf_keymaps then
+      return true
+    end
+    local norm = normalize_lhs_key(lhs)
+    return norm ~= nil and buf_keymaps[norm] ~= nil
+  end
+
+  if is_studio_pane and (not buf_keymaps or has_buf_key("<C-h>") or has_buf_key("<C-l>")) then
+    nav_items[#nav_items + 1] = { key = "<C-h/j/k/l>", label = "Move focus between Studio panes" }
+  end
+  if is_studio_pane and has_buf_key("<C-b>") then
+    nav_items[#nav_items + 1] = {
+      key = "<C-b>",
+      label = "Toggle Database Explorer",
+      action = function() require("qaero.ui.workspace").toggle_panel("explorer") end,
+    }
+  end
+
+  local pal_key = PANE_PALETTE_KEYS[target_pane]
+  if pal_key and has_buf_key(pal_key) then
+    nav_items[#nav_items + 1] = {
+      key = pal_key,
+      label = "Open searchable Contextual Action Palette",
+      action = function() M.open_palette(full_ctx) end,
+    }
+  else
+    local global_pal = config.get_effective_keymap("actions", "qaeroactions")
+    nav_items[#nav_items + 1] = {
+      key = global_pal or ":QaeroActions",
+      label = "Open searchable Contextual Action Palette",
+      action = function() M.open_palette(full_ctx) end,
+    }
+  end
+
+  if target_pane ~= "editor" and has_buf_key("q") then
+    nav_items[#nav_items + 1] = { key = "q", label = "Hide Studio or close active popup" }
+  end
+
+  if #nav_items > 0 then
+    sections[#sections + 1] = {
+      title = "WORKSPACE NAVIGATION",
+      items = nav_items,
+    }
+  end
 
   local title_pane = target_pane:sub(1, 1):upper() .. target_pane:sub(2)
-  require("qaero.ui.menu").show_help(title_pane .. " Help", sections)
+  return require("qaero.ui.menu").show_help(title_pane .. " Help", sections)
 end
 
 ---Reset registry (for unit tests).
