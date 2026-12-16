@@ -17,12 +17,16 @@ local SEMANTIC_LINKS = {
   QaeroSeparator = "WinSeparator",
   QaeroBackdrop = "Normal",
   QaeroHeader = "Title",
-  QaeroSection = "Title",
+  QaeroSection = "Comment",
   QaeroHint = "Comment",
   QaeroMuted = "Comment",
   QaeroKeycap = "Special",
   QaeroButton = "Function",
   QaeroAccent = "DiagnosticInfo",
+  QaeroStructural = "Type",
+  QaeroPaneDivider = "WinSeparator",
+  QaeroStudioFrame = "QaeroBorder",
+  QaeroPickerSelected = "CursorLine",
   QaeroBreadcrumb = "Directory",
 
   -- Tabs
@@ -54,7 +58,7 @@ local SEMANTIC_LINKS = {
   QaeroReadOnly = "WarningMsg",
 
   -- Data Grid Structure
-  QaeroGridHeader = "Identifier",
+  QaeroGridHeader = "Normal",
   QaeroGridHeaderSorted = "DiagnosticInfo",
   QaeroGridRow = "Normal",
   QaeroGridCursorRow = "CursorLine",
@@ -63,18 +67,21 @@ local SEMANTIC_LINKS = {
   QaeroGridFrozenSep = "DiagnosticInfo",
   QaeroColumnHeader = "Identifier",
   QaeroColumnType = "Type",
+  QaeroGridPrimaryKey = "DiagnosticWarn",
+  QaeroGridFiltered = "DiagnosticInfo",
   QaeroRowNum = "LineNr",
 
   -- Semantic Data Values
   QaeroValueNumber = "Number",
-  QaeroValueString = "String",
-  QaeroValueBoolean = "Boolean",
+  QaeroValueString = "Normal",
+  QaeroValueBoolean = "DiagnosticOk",
+  QaeroValueBooleanFalse = "Comment",
   QaeroValueDate = "Special",
   QaeroValueNull = "Comment",
   QaeroValueEmptyString = "NonText",
   QaeroValueJSON = "Type",
   QaeroValueBinary = "Constant",
-  QaeroValueForeignKey = "Underlined",
+  QaeroValueForeignKey = "DiagnosticInfo",
   QaeroValueTruncated = "WarningMsg",
 
   -- Legacy value aliases (kept for full backward compatibility)
@@ -87,10 +94,10 @@ local SEMANTIC_LINKS = {
   -- Explorer Tree
   QaeroTreeNode = "Normal",
   QaeroTreeSelected = "CursorLine",
-  QaeroTreeSchema = "Directory",
-  QaeroTreeFolder = "Directory",
-  QaeroTreeTable = "Identifier",
-  QaeroTreeView = "Type",
+  QaeroTreeSchema = "QaeroStructural",
+  QaeroTreeFolder = "Comment",
+  QaeroTreeTable = "Normal",
+  QaeroTreeView = "Normal",
   QaeroTreeColumn = "Normal",
   QaeroTreePrimaryKey = "DiagnosticWarn",
   QaeroTreeForeignKey = "DiagnosticInfo",
@@ -150,10 +157,6 @@ end
 ---Apply all semantic highlight groups cleanly while preserving user overrides (`default = true`).
 ---Handles dark themes, light themes, and transparent backgrounds without hardcoding a palette.
 function M.apply()
-  for group, target in pairs(SEMANTIC_LINKS) do
-    vim.api.nvim_set_hl(0, group, { default = true, link = target })
-  end
-
   local is_light = vim.o.background == "light"
   local normal = resolve_hl("Normal")
   local float_norm = resolve_hl("NormalFloat")
@@ -186,6 +189,25 @@ function M.apply()
     })
   else
     vim.api.nvim_set_hl(0, "QaeroBorderFocused", { default = true, link = "DiagnosticInfo" })
+  end
+
+  local function surface(group, fg, bg, attrs)
+    vim.api.nvim_set_hl(0, group, vim.tbl_extend("force", {
+      default = true, fg = fg, bg = bg,
+    }, attrs or {}))
+  end
+  if base_bg and normal.fg then
+    local selected = blend_rgb(base_bg, focus_fg or normal.fg, 0.22)
+    local cursor_row = blend_rgb(base_bg, focus_fg or normal.fg, 0.12)
+    surface("QaeroPaneDivider", blend_rgb(base_bg, normal.fg, 0.24), base_bg)
+    surface("QaeroStudioFrame", blend_rgb(base_bg, normal.fg, 0.42), base_bg)
+    surface("QaeroPickerSelected", nil, selected)
+    surface("QaeroTreeSelected", nil, selected)
+    surface("QaeroGridCursorRow", nil, cursor_row)
+    surface("QaeroGridHeader", normal.fg, blend_rgb(base_bg, normal.fg, 0.09), { bold = true })
+    surface("QaeroTabActive", normal.fg, selected, { bold = true, underline = true, sp = focus_fg })
+  else
+    surface("QaeroTabActive", focus_fg or normal.fg, nil, { bold = true, underline = true, sp = focus_fg })
   end
 
   -- Active title: bold & crisp
@@ -276,6 +298,9 @@ function M.apply()
       bold = true,
     })
   end
+  for group, target in pairs(SEMANTIC_LINKS) do
+    vim.api.nvim_set_hl(0, group, { default = true, link = target })
+  end
 end
 
 ---Register `ColorScheme` autocmd so highlights automatically re-adapt on theme switches.
@@ -300,7 +325,7 @@ end
 function M.winhighlight(focused, opts)
   opts = opts or {}
   local norm = opts.normal or "QaeroNormal"
-  local border = focused and "QaeroBorderFocused" or "QaeroBorder"
+  local border = opts.quiet and "QaeroPaneDivider" or (focused and "QaeroBorderFocused" or "QaeroBorder")
   local title = focused and "QaeroTitle" or "QaeroTitleInactive"
   local parts = {
     "Normal:" .. norm,

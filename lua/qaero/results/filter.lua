@@ -593,6 +593,14 @@ local function substring_matcher(text)
   end
 end
 
+local function referenced_columns(node, columns)
+  if node.col_idx then columns[node.col_idx] = true end
+  if node.left then referenced_columns(node.left, columns) end
+  if node.right then referenced_columns(node.right, columns) end
+  if node.expr then referenced_columns(node.expr, columns) end
+  return columns
+end
+
 ---Compile a filter string against `columns`.
 ---Returns `{ fn = fun(row): boolean, mode = "none"|"sql"|"text", warning = string|nil }`.
 ---@param raw_text string|nil
@@ -629,6 +637,7 @@ function M.compile(raw_text, columns)
         end,
         mode = "sql",
         warning = nil,
+        columns = referenced_columns(ast, {}),
       }
     end
     if looks_like_pred and parse_err then
@@ -662,12 +671,12 @@ end
 ---@param rows table[][]
 ---@param columns table[]
 ---@param raw_text string|nil
----@return table[][], string mode, string|nil warning
+---@return table[][], string mode, string|nil warning, table<integer, boolean>|nil filtered_columns
 function M.apply(rows, columns, raw_text)
-  if not rows or #rows == 0 then
-    return {}, "none", nil
-  end
   local compiled = M.compile(raw_text, columns)
+  if not rows or #rows == 0 then
+    return {}, compiled.mode, compiled.warning, compiled.columns
+  end
   if compiled.mode == "none" then
     local copy = {}
     for i, r in ipairs(rows) do
@@ -681,7 +690,7 @@ function M.apply(rows, columns, raw_text)
       out[#out + 1] = row
     end
   end
-  return out, compiled.mode, compiled.warning
+  return out, compiled.mode, compiled.warning, compiled.columns
 end
 
 return M

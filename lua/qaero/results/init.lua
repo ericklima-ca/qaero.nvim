@@ -13,6 +13,7 @@ local drawer = require("qaero.results.drawer")
 local filter = require("qaero.results.filter")
 local ui_comp = require("qaero.ui.components")
 local picker = require("qaero.ui.picker")
+local history_summary = require("qaero.history.summary")
 
 local M = {}
 
@@ -55,6 +56,7 @@ local ui = {
   compare_a_buf = nil,
   compare_b_buf = nil,
   split_win = nil,
+  split_origin = nil,
   output = default_output(),
   last_rendered = nil,
   header_offset = 0,
@@ -68,8 +70,6 @@ local ui = {
   cursor_vis_col = 1,
   cursor_orig_col = 1,
   selection = nil, -- nil | { mode = "cell"|"row"|"col"|"rect", anchor_r, anchor_c, r1, c1, r2, c2 }
-  fk_map = nil,
-  fk_meta_key = nil,
 }
 
 local function active_results_win()
@@ -397,9 +397,10 @@ local function compute_view_rows(rs)
   if not rs or not rs.rows then
     return {}
   end
-  local rows, mode, warning = filter.apply(rs.rows, rs.columns or {}, rs.filter_text)
+  local rows, mode, warning, filtered_columns = filter.apply(rs.rows, rs.columns or {}, rs.filter_text)
   rs.filter_mode = mode
   rs.filter_warning = warning
+  rs.filtered_columns = filtered_columns
 
   if rs.sort_col then
     local col = rs.sort_col
@@ -418,26 +419,21 @@ local function build_output_chrome()
   local msg_cnt = #(out.messages or {})
   local run_cnt = #(out.runs or {})
   local pin_cnt = #core_state.list_pins()
-  local sep_ch = icons.get("sep")
-
-  local data_lbl = row_cnt > 0 and string.format("1:%s Data (%d)", icons.get("data"), row_cnt) or string.format("1:%s Data", icons.get("data"))
-  local msg_lbl = msg_cnt > 0 and string.format("3:%s Messages (%d)", icons.get("messages"), msg_cnt) or string.format("3:%s Messages", icons.get("messages"))
-  local run_lbl = run_cnt > 0 and string.format("4:%s Runs (%d)", icons.get("runs"), run_cnt) or string.format("4:%s Runs", icons.get("runs"))
+  local data_lbl = row_cnt > 0 and string.format("Data %d", row_cnt) or "Data"
+  local msg_lbl = msg_cnt > 0 and string.format("Messages %d", msg_cnt) or "Messages"
+  local run_lbl = run_cnt > 0 and string.format("Runs %d", run_cnt) or "Runs"
 
   local tabs = {
     { id = "data", label = data_lbl },
-    { id = "explain", label = string.format("2:%s Explain", icons.get("explain")) },
+    { id = "explain", label = "Explain" },
     { id = "messages", label = msg_lbl },
     { id = "runs", label = run_lbl },
   }
 
   local title_chunks = { { " ", "Normal" } }
-  for i, t in ipairs(tabs) do
+  for _, t in ipairs(tabs) do
     local hl = (out.active_view == t.id) and "QaeroTabActive" or "QaeroTabInactive"
     title_chunks[#title_chunks + 1] = { " " .. t.label .. " ", hl }
-    if i < #tabs then
-      title_chunks[#title_chunks + 1] = { sep_ch, "QaeroBorder" }
-    end
   end
   if out.active_pin then
     title_chunks[#title_chunks + 1] = {
@@ -446,6 +442,8 @@ local function build_output_chrome()
     }
   elseif out.active_view == "data" and #(out.result_sets or {}) > 1 then
     title_chunks[#title_chunks + 1] = { string.format("  [Set %d/%d]", out.active_set, #out.result_sets), "QaeroAccent" }
+  elseif out.active_view == "data" and out.source_object and out.source_object.name then
+    title_chunks[#title_chunks + 1] = { "  " .. ui_comp.truncate_display(out.source_object.name, 24), "QaeroHint" }
   end
   if pin_cnt > 0 and not out.active_pin then
     title_chunks[#title_chunks + 1] = { string.format("  %s%d", icons.get("pin"), pin_cnt), "QaeroHint" }
@@ -609,37 +607,33 @@ drawer.set_callbacks({
   end,
 })
 
-local function fetch_fk_map_if_known(src)
+local function fetch_column_keys(out)
+  local src = out.source_object
+  local query_id = out.query_id
+  out.pk_map, out.fk_map = nil, nil
   if not src or not src.connection_id or not src.name or src.name == "" then
-    ui.fk_map = nil
-    ui.fk_meta_key = nil
     return
   end
-  local key = string.format("%s:%s.%s", src.connection_id, src.schema or "", src.name)
-  if ui.fk_meta_key == key then
-    return
-  end
-  ui.fk_meta_key = key
-  ui.fk_map = nil
   rpc.request("metadata.describe", {
     connection_id = src.connection_id,
     kind = src.kind or "table",
+    catalog = src.catalog,
     schema = src.schema,
     name = src.name,
   }, function(err, res)
-    if err or not res or ui.fk_meta_key ~= key then
+    if err or not res or out.query_id ~= query_id or out.source_object ~= src then
       return
     end
-    local map = {}
+    local primary, foreign = {}, {}
     for _, c in ipairs((res.details and res.details.columns) or {}) do
-      if c.foreign_key then
-        map[tostring(c.name or ""):lower()] = true
-      end
+      local name = tostring(c.name or ""):lower()
+      if c.primary_key then primary[name] = true end
+      if c.foreign_key then foreign[name] = true end
     end
-    ui.fk_map = next(map) ~= nil and map or nil
-    if ui.last_rendered then
-      ui.last_rendered.fk_map = ui.fk_map
-      pcall(vim.cmd, "redraw")
+    out.pk_map = next(primary) and primary or nil
+    out.fk_map = next(foreign) and foreign or nil
+    if ui.output == out and not out.active_pin and ui.last_rendered then
+      M.render()
     end
   end)
 end
@@ -821,26 +815,13 @@ local function render_runs_lines(runs)
   push("")
 
   for _, r in ipairs(runs) do
-    local sym = icons.get("ok")
-    local hl = "QaeroStatusSuccess"
-    if r.status == "error" then
-      sym = icons.get("err")
-      hl = "QaeroStatusError"
-    elseif r.status == "canceled" then
-      sym = icons.get("canceled")
-      hl = "QaeroStatusWarning"
-    end
-    local preview = (r.sql or ""):gsub("%s+", " "):sub(1, 68)
-    local text = string.format(
-      "  %s  %s  %4dms  %4d rows  (%s)  %s",
-      r.time or "",
-      sym,
-      r.duration_ms or 0,
-      r.rows or 0,
-      r.profile or "?",
-      preview
-    )
-    push(text, hl, r)
+    local symbol, hl = history_summary.status(r.status)
+    local title = history_summary.sql(r.sql)
+    push("  " .. symbol .. " " .. title, nil, r)
+    hls[#hls + 1] = { line = #lines - 1, col_start = 2, col_end = 2 + #symbol, hl = hl }
+    local info = history_summary.execution(r)
+    local metadata = table.concat({ r.time or "", info, r.profile or "?" }, " · ")
+    push("    " .. metadata, "QaeroHint", r)
   end
 
   return lines, hls, items
@@ -908,7 +889,9 @@ function M.render()
         col_prefs = col_prefs,
         lazy_highlights = true, -- viewport-only highlighting!
         body_only = use_sticky,
-        fk_map = ui.fk_map,
+        pk_map = not out.active_pin and out.pk_map or nil,
+        fk_map = not out.active_pin and out.fk_map or nil,
+        filtered_columns = rs.filtered_columns,
         semantic_highlighting = res_cfg.semantic_highlighting ~= false,
       })
       ui.last_rendered = rendered
@@ -1456,8 +1439,14 @@ function M.render_compare()
       pcall(vim.api.nvim_buf_set_name, b, name)
       layout.bind_studio_nav(b, { is_editor = false })
       vim.keymap.set("n", "q", function()
+        ui.compare_origin = nil
         require("qaero.ui.workspace").set_layout("studio")
       end, { buffer = b, silent = true, nowait = true, desc = "Exit compare layout" })
+      vim.keymap.set("n", "<Esc>", function()
+        local previous = ui.compare_origin
+        ui.compare_origin = nil
+        require("qaero.ui.workspace").set_layout(previous or "studio")
+      end, { buffer = b, silent = true, nowait = true, desc = "Back to previous layout" })
       vim.keymap.set("n", "P", function() M.open_pins_menu() end, { buffer = b, silent = true, nowait = true, desc = "Manage pins" })
       ui[key] = b
     end
@@ -1472,7 +1461,7 @@ function M.render_compare()
         title = "No pinned snapshot in " .. slot_lbl .. ".",
         message = "Press `p` on a result set to pin a snapshot, then press `P` to compare.",
       })
-      layout.set_chrome(pane_key, " " .. slot_lbl .. " (empty) ", " P Pins · q Exit compare ")
+      layout.set_chrome(pane_key, " " .. slot_lbl .. " (empty) ", " P Pins · Esc Back ")
     else
       local meta_line = string.format(" %s SNAPSHOT · %s (%s) · %s · %d rows%s",
         icons.get("pin"), pin.profile_name, pin.database ~= "" and pin.database or "db",
@@ -1492,7 +1481,7 @@ function M.render_compare()
       for _, h in ipairs(rendered.highlights) do
         hls[#hls + 1] = { line = h.line + offset, col_start = h.col_start, col_end = h.col_end, hl = h.hl }
       end
-      layout.set_chrome(pane_key, string.format(" %s: %s (%d rows) ", slot_lbl, pin.label, pin.row_count), " <C-h/l> Switch · P Pins · q Exit ")
+      layout.set_chrome(pane_key, string.format(" %s: %s (%d rows) ", slot_lbl, pin.label, pin.row_count), " <C-h/l> Switch · P Pins · Esc Back ")
     end
 
     vim.bo[buf].modifiable = true
@@ -1520,6 +1509,8 @@ function M.open_compare(left_id, right_id)
     return
   end
   core_state.set_compare_pair(left_id or pins[1].id, right_id or (pins[2] and pins[2].id or pins[1].id))
+  local current_layout = layout.get_state().layout
+  if current_layout ~= "compare" then ui.compare_origin = current_layout end
   require("qaero.ui.workspace").set_layout("compare")
   M.render_compare()
 end
@@ -1736,7 +1727,18 @@ local function setup_buffer_keymaps(buf)
   map("x", function() M.toggle_selection("cell") end, "Toggle single cell selection")
   map("V", function() M.toggle_selection("row") end, "Select row(s)")
   map("C", function() M.toggle_selection("col") end, "Select column(s)")
-  map("<Esc>", M.clear_selection, "Clear grid selection")
+  map("<Esc>", function()
+    if ui.selection then
+      M.clear_selection()
+    elseif ui.output.active_pin then
+      ui.output.active_pin = nil
+      M.render()
+    elseif layout.is_open() then
+      layout.focus("editor")
+    elseif ui.split_origin and vim.api.nvim_win_is_valid(ui.split_origin) then
+      vim.api.nvim_set_current_win(ui.split_origin)
+    end
+  end, "Back in Results")
 
   -- Inspect, Copy, Stats, Filter, Sort, Columns, Pins, Export
   map("<CR>", M.inspect_current, "Inspect record / jump to error / reopen run")
@@ -1875,6 +1877,7 @@ function M.open(focus)
 
   if not ui.split_win or not vim.api.nvim_win_is_valid(ui.split_win) then
     local prev_win = vim.api.nvim_get_current_win()
+    ui.split_origin = prev_win
     if config.options.ui.layout == "vertical" then
       local w = (config.options.ui.results and config.options.ui.results.width) or 64
       vim.cmd(string.format("botright vertical %dsplit", w))
@@ -1927,7 +1930,7 @@ function M.begin_query(meta, target_output)
   out.started_at = vim.uv.hrtime()
   ui.selection = nil
 
-  fetch_fk_map_if_known(meta.source_object)
+  fetch_column_keys(out)
 
   M.push_message(out, {
     kind = "info",

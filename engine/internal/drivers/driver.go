@@ -17,6 +17,7 @@ type Capabilities struct {
 	ReadOnlyEnforcement  bool `json:"readonly_enforcement"`
 	Explain              bool `json:"explain"`
 	ExplainJSON          bool `json:"explain_json"`
+	Catalogs             bool `json:"catalogs,omitempty"`
 	Schemas              bool `json:"schemas"`
 	Views                bool `json:"views"`
 	MaterializedViews    bool `json:"materialized_views"`
@@ -81,7 +82,8 @@ type ResultStream interface {
 // ObjectNode represents a browsable node in the schema explorer tree.
 type ObjectNode struct {
 	ID          string         `json:"id"`
-	Kind        string         `json:"kind"` // database, schema, table, view, materialized_view, function, procedure, sequence, type, column, index, constraint
+	Kind        string         `json:"kind"` // catalog, database, schema, table, view, materialized_view, function, procedure, sequence, type, column, index, constraint
+	Catalog     string         `json:"catalog,omitempty"`
 	Schema      string         `json:"schema,omitempty"`
 	Name        string         `json:"name"`
 	Owner       string         `json:"owner,omitempty"`
@@ -129,6 +131,7 @@ type IndexDetail struct {
 // ObjectDetails holds full inspection metadata for a database object.
 type ObjectDetails struct {
 	Kind          string             `json:"kind"`
+	Catalog       string             `json:"catalog,omitempty"`
 	Schema        string             `json:"schema,omitempty"`
 	Name          string             `json:"name"`
 	Owner         string             `json:"owner,omitempty"`
@@ -147,6 +150,7 @@ type ObjectDetails struct {
 
 // TableSummary is a lightweight entry returned by FindTables.
 type TableSummary struct {
+	Catalog     string `json:"catalog,omitempty"`
 	Schema      string `json:"schema"`
 	Name        string `json:"name"`
 	Kind        string `json:"kind"` // table, view, materialized_view
@@ -181,6 +185,18 @@ type Session interface {
 	GenerateSQL(ctx context.Context, kind, schema, name, action string, limit int) (string, error)
 }
 
+// CatalogMetadata is implemented by sessions that can browse multiple catalogs.
+// ListObjects with kind "catalogs" discovers catalogs on those sessions.
+type CatalogMetadata interface {
+	ListObjectsInCatalog(ctx context.Context, catalog, kind, schema, parent string, includeSystem bool) ([]ObjectNode, error)
+}
+
+// CatalogInspection supports inspecting and generating queries for qualified objects.
+type CatalogInspection interface {
+	DescribeObjectInCatalog(ctx context.Context, catalog, kind, schema, name string) (*ObjectDetails, error)
+	GenerateSQLInCatalog(ctx context.Context, catalog, kind, schema, name, action string, limit int) (string, error)
+}
+
 // NoticeEvent represents a PostgreSQL server NOTICE / WARNING emitted during a session.
 type NoticeEvent struct {
 	ConnectionID string `json:"connection_id"`
@@ -195,9 +211,10 @@ type NoticeEvent struct {
 
 // OpenOptions provides runtime dependencies when opening a driver session.
 type OpenOptions struct {
-	Redactor *security.Redactor
-	Keychain auth.KeychainStore
-	OnNotice func(NoticeEvent)
+	Redactor  *security.Redactor
+	Keychain  auth.KeychainStore
+	OnNotice  func(NoticeEvent)
+	OnWarning func(string)
 }
 
 // Driver opens sessions for a database dialect.

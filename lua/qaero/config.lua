@@ -16,6 +16,7 @@ M.defaults = {
     icons = "nerd", -- true | false | "nerd" | "ascii"
     breadcrumbs = true,
     contextual_help = true,
+    editor_question_palette = false, -- opt in to using ? for Qaero Commands inside SQL tabs
     statusbar = true,
     picker = "auto", -- "auto" | "native" | "snacks" | "telescope" | "fzf"
     dashboard = true, -- show compact Connection Dashboard when opening Studio with no active connection
@@ -360,12 +361,23 @@ local function format_display_lhs(lhs)
   return lhs
 end
 
----Resolve the effective global normal-mode keymap for a logical Qaero keymap name (or Ex command).
+---Resolve the effective normal-mode keymap for a logical Qaero keymap name (or Ex command).
 ---Respects disabled mappings (`false`/`""`), user-customized `ui.keymaps`, and user-defined global keymaps.
 ---@param name string
 ---@param cmd_override string|nil
+---@param buf_keymaps table|nil live normal-mode mappings for the current buffer
 ---@return string|nil
-function M.get_effective_keymap(name, cmd_override)
+function M.get_effective_keymap(name, cmd_override, buf_keymaps)
+  local spec = M.KEYMAP_SPECS[name]
+  local want_cmd = cmd_override and cmd_override:lower() or (spec and spec.cmd)
+  if buf_keymaps and want_cmd then
+    for _, km in pairs(buf_keymaps) do
+      if normalize_ex_rhs(km.rhs) == want_cmd then
+        return format_display_lhs(km.lhs)
+      end
+    end
+  end
+
   local eff = M._effective_keymaps[name]
   if eff == false then
     return nil
@@ -377,8 +389,6 @@ function M.get_effective_keymap(name, cmd_override)
     end
   end
 
-  local spec = M.KEYMAP_SPECS[name]
-  local want_cmd = cmd_override and cmd_override:lower() or (spec and spec.cmd)
   if not want_cmd then
     return nil
   end

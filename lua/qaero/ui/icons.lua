@@ -28,6 +28,9 @@ local NERD = {
   layout = "󰕰",
   dashboard = "󰕮",
   actions = "󰌌",
+  run = "󰐊",
+  format = "󰷈",
+  settings = "󰒓",
   help = "?",
   refresh = "󰑐",
   copy = "󰆏",
@@ -124,6 +127,9 @@ local ASCII = {
   layout = "LAY",
   dashboard = "HOME",
   actions = ":",
+  run = ">",
+  format = "FMT",
+  settings = "CFG",
   help = "?",
   refresh = "R",
   copy = "CP",
@@ -224,6 +230,38 @@ end
 function M.for_kind(kind)
   local kinds = active_set().kind
   return kinds[kind or "other"] or kinds.other
+end
+
+local action_icons = {
+  ["query.execute_statement"] = { "run", "QaeroStatusSuccess" },
+  ["query.execute_buffer"] = { "run", "QaeroStatusSuccess" },
+  ["query.explain"] = { "explain", "QaeroAccent" },
+  ["query.explain_analyze"] = { "explain", "QaeroAccent" },
+  ["query.format"] = { "format", "QaeroStructural" },
+  ["query.cancel"] = { "canceled", "QaeroStatusWarning" },
+  ["connection.add"] = { "plus", "QaeroAccent" },
+  ["connection.delete"] = { "err", "QaeroStatusError" },
+  ["connection.manager"] = { "settings", "QaeroStructural" },
+  ["explorer.search"] = { "search", "QaeroAccent" },
+  ["explorer.refresh"] = { "refresh", "QaeroAccent" },
+  ["results.filter"] = { "filter", "QaeroAccent" },
+  ["results.export"] = { "export", "QaeroAccent" },
+  ["results.pin"] = { "pin", "QaeroStructural" },
+  ["results.copy_menu"] = { "copy", "QaeroAccent" },
+  ["tab.new"] = { "plus", "QaeroAccent" },
+  ["app.history"] = { "history", "QaeroAccent" },
+  ["app.help"] = { "help", "QaeroAccent" },
+}
+
+local category_icons = {
+  Query = "query", Tabs = "file", Connections = "connection", Explorer = "catalog",
+  Results = "data", Workspace = "layout", Inspector = "inspector", History = "history", Help = "help",
+}
+
+function M.for_action(action)
+  local spec = action_icons[action.id]
+  local name = action.icon or (spec and spec[1]) or category_icons[action.category]
+  return name and M.get(name) or "", spec and spec[2] or "QaeroAccent"
 end
 
 ---Return spinner frame list.

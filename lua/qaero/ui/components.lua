@@ -115,30 +115,29 @@ end
 ---@param ns integer
 ---@param line integer 0-based line number
 ---@param line_text string actual line text on `line`
----@param vt_text string virtual text string to place
+---@param vt_text string|table virtual text or highlighted chunks
 ---@param hl string highlight group
 ---@param win_width integer available inner window width
 ---@param min_gap integer|nil minimum gap between line text and right_align text (default 2)
 function M.set_right_virt_text(buf, ns, line, line_text, vt_text, hl, win_width, min_gap)
-  if not vt_text or vt_text == "" then
-    return
-  end
+  local chunks = type(vt_text) == "table" and vt_text or { { vt_text or "", hl } }
+  local parts = {}
+  for _, chunk in ipairs(chunks) do parts[#parts + 1] = chunk[1] end
+  local text = table.concat(parts)
+  if text == "" then return end
   min_gap = min_gap or 2
   local line_w = M.display_width(line_text or "")
-  local vt_w = M.display_width(vt_text)
+  local vt_w = M.display_width(text)
   if (win_width or 0) > 0 and (line_w + min_gap + vt_w <= win_width) then
     pcall(vim.api.nvim_buf_set_extmark, buf, ns, line, 0, {
-      virt_text = { { vt_text, hl } },
+      virt_text = chunks,
       virt_text_pos = "right_align",
     })
   else
-    local trimmed = vt_text:gsub("^%s+", ""):gsub("%s+$", "")
-    if trimmed ~= "" then
-      pcall(vim.api.nvim_buf_set_extmark, buf, ns, line, 0, {
-        virt_text = { { "  " .. trimmed, hl } },
-        virt_text_pos = "eol",
-      })
-    end
+    pcall(vim.api.nvim_buf_set_extmark, buf, ns, line, 0, {
+      virt_text = vim.list_extend({ { "  " } }, chunks),
+      virt_text_pos = "eol",
+    })
   end
 end
 
@@ -195,7 +194,6 @@ function M.render_empty_state(opts)
   push("")
   push(pad .. M.sanitize_line(opts.title or "Nothing to display."), "QaeroEmptyTitle")
   if opts.message and opts.message ~= "" then
-    push("")
     for _, seg in ipairs(M.sanitize_lines({ opts.message })) do
       push(pad .. seg, "QaeroEmptyHint")
     end
@@ -281,10 +279,15 @@ function M.render_error_state(opts)
   local title = opts.title or "Operation failed"
   local code_part = (opts.code and opts.code ~= "") and (" [" .. opts.code .. "]") or ""
   push("")
-  push(string.format("%s%s %s%s", pad, icons.get("err"), title, code_part), "QaeroStatusError")
+  local marker = icons.get("err")
+  local title_row = #lines
+  push(string.format("%s%s %s%s", pad, marker, title, code_part), "QaeroEmptyTitle")
+  if marker ~= "" then
+    hls[#hls + 1] = { line = title_row, col_start = #pad, col_end = #pad + #marker, hl = "QaeroStatusError" }
+  end
 
   if opts.message and opts.message ~= "" then
-    push(pad .. "  " .. security.redact(opts.message), "QaeroError")
+    push(pad .. "  " .. security.redact(opts.message), "QaeroNormal")
   end
   if opts.context and opts.context ~= "" then
     push(pad .. "  Context:  " .. security.redact(opts.context), "QaeroHint")
@@ -356,7 +359,7 @@ function M.open_info_float(opts)
     zindex = opts.zindex or 68,
     title = title_str,
     title_pos = "center",
-    footer = opts.footer or " q / <Esc> Close ",
+    footer = opts.footer or " Esc Back · q Close ",
     footer_pos = "center",
   })
   vim.wo[win].wrap = opts.wrap ~= false
@@ -380,7 +383,7 @@ function M.open_info_float(opts)
   end
 
   vim.keymap.set("n", "q", close, { buffer = buf, silent = true, nowait = true, desc = "Close dialog" })
-  vim.keymap.set("n", "<Esc>", close, { buffer = buf, silent = true, nowait = true, desc = "Close dialog" })
+  vim.keymap.set("n", "<Esc>", close, { buffer = buf, silent = true, nowait = true, desc = "Back to previous view" })
   return buf, win
 end
 

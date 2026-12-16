@@ -20,7 +20,7 @@ local M = {}
 
 local ns = vim.api.nvim_create_namespace("qaero_conn_modal")
 
-local DRIVERS = { "postgres", "sqlite" }
+local DRIVERS = { "postgres", "sqlite", "databricks" }
 local TLS_MODES = { "prefer", "verify-full", "verify-ca", "require", "disable" }
 local ENVIRONMENTS = { "development", "staging", "production" }
 local SCOPES = { "user", "project", "ephemeral" }
@@ -50,6 +50,10 @@ local function scope_label(scope)
   return "Session only"
 end
 
+local function is_jdbc_url(value)
+  return vim.startswith(value:lower(), "jdbc:databricks://") or vim.startswith(value:lower(), "jdbc:spark://")
+end
+
 local function detect_clipboard_db_url()
   for _, reg in ipairs({ "+", "*" }) do
     local ok, val = pcall(vim.fn.getreg, reg)
@@ -68,6 +72,7 @@ local function detect_clipboard_db_url()
           or vim.startswith(inner, "sqlite://")
           or vim.startswith(inner, "sqlite3://")
           or vim.startswith(inner, "sqlite:")
+          or is_jdbc_url(inner)
           or (inner:find("%f[%w]host%s*=") and (inner:find("%f[%w]dbname%s*=") or inner:find("%f[%w]user%s*=")))
         then
           return trimmed
@@ -115,9 +120,16 @@ local function init_form(existing)
     original_name = existing and existing.name or nil,
     original_source = existing and existing._source or nil,
     name = existing and existing.name or "",
-    driver = is_sqlite_driver(existing_drv) and "sqlite" or "postgres",
+    driver = existing_drv == "databricks" and "databricks" or (is_sqlite_driver(existing_drv) and "sqlite" or "postgres"),
     mode = "structured", -- "structured" (PG fields or SQLite path) | "url"
     path = (existing and (existing.path or (is_sqlite_driver(existing_drv) and existing.database))) or "",
+    warehouse_host = (existing and existing.host) or "",
+    warehouse_port = tostring((existing_drv == "databricks" and existing.port) or 443),
+    http_path = (existing and existing.http_path) or "",
+    catalog = (existing and existing.catalog) or "",
+    schema = (existing and existing.schema) or "",
+    remember_signin = existing ~= nil and existing.remember_signin == true,
+    project_dir = existing_drv == "databricks" and existing.base_dir or nil,
     host = (existing and existing.host) or "127.0.0.1",
     port = tostring((existing and existing.port) or 5432),
     database = (existing and existing.database) or "",
@@ -216,6 +228,21 @@ local function build_profile(form, for_runtime)
     base_dir = vim.fn.getcwd(),
   }
 
+  if drv == "databricks" then
+    p.host = vim.trim(form.warehouse_host)
+    p.port = tonumber(form.warehouse_port)
+    p.http_path = vim.trim(form.http_path)
+    p.catalog = vim.trim(form.catalog)
+    p.schema = vim.trim(form.schema)
+    p.source = form.scope
+    if form.scope == "project" then
+      p.base_dir = form.project_dir or p.base_dir
+    end
+    p.remember_signin = form.scope ~= "ephemeral" and form.remember_signin or nil
+    p.readonly = nil
+    return p
+  end
+
   local ref = build_secret_ref(form, for_runtime)
   if is_sqlite_driver(drv) then
     if form.mode == "url" then
@@ -252,6 +279,16 @@ local function validate_form(form)
   if vim.trim(form.name) == "" then
     return "Profile name is required."
   end
+  if form.driver == "databricks" then
+    if vim.trim(form.warehouse_host) == "" or vim.trim(form.http_path) == "" then
+      return "Server hostname and warehouse HTTP path are required."
+    end
+    local port = tonumber(form.warehouse_port)
+    if not port or port % 1 ~= 0 or port < 1 or port > 65535 then
+      return "Port must be between 1 and 65535."
+    end
+    return nil
+  end
   if form.mode == "url" then
     if form.auth_mode == "env" and vim.trim(form.env_var) == "" then
       return "Environment variable name is required for URL mode."
@@ -281,6 +318,7 @@ end
 ---@param opts table|nil { existing?: table, on_saved?: fun(name: string, profile: table), on_close?: fun(), connect_after?: boolean, bind_buf?: integer }
 function M.open(opts)
   opts = opts or {}
+  local prev_win = vim.api.nvim_get_current_win()
   local form = init_form(opts.existing)
 
   local buf = vim.api.nvim_create_buf(false, true)
@@ -292,7 +330,11 @@ function M.open(opts)
   local win = nil
   local row_meta = {} -- 1-based line -> { key, kind, hint }
   local nav_lines = {} -- ordered 1-based interactive line numbers
-  local current_focus_key = form.is_edit and (is_sqlite_driver(form.driver) and "path" or "host") or "name"
+  local current_focus_key = form.is_edit
+      and (form.driver == "databricks" and "warehouse_host" or (is_sqlite_driver(form.driver) and "path" or "host"))
+    or "name"
+  local testing = false
+  local tested_profile
 
   local function move_to_key(target_key)
     if not win or not vim.api.nvim_win_is_valid(win) then
@@ -337,6 +379,7 @@ function M.open(opts)
 
   local function compute_sections()
     local is_sq = is_sqlite_driver(form.driver)
+    local is_db = form.driver == "databricks"
     local mode_label
     if is_sq then
       mode_label = form.mode == "url" and "URL" or "File path"
@@ -346,10 +389,18 @@ function M.open(opts)
 
     local conn_fields = {
       { key = "name", label = "Name", value = form.name ~= "" and form.name or "<required>", kind = "text" },
-      { key = "driver", label = "Driver", value = is_sq and "SQLite" or "PostgreSQL", kind = "cycle" },
-      { key = "mode", label = "Mode", value = mode_label, kind = "cycle" },
+      { key = "driver", label = "Driver", value = is_db and "Databricks SQL" or (is_sq and "SQLite" or "PostgreSQL"), kind = "cycle" },
     }
-    if form.mode == "structured" then
+    if is_db then
+      conn_fields[#conn_fields + 1] = { key = "warehouse_host", label = "Server host", value = form.warehouse_host ~= "" and form.warehouse_host or "<required>", kind = "text" }
+      conn_fields[#conn_fields + 1] = { key = "warehouse_port", label = "Port", value = form.warehouse_port, kind = "text" }
+      conn_fields[#conn_fields + 1] = { key = "http_path", label = "HTTP path", value = form.http_path ~= "" and form.http_path or "<required>", kind = "text" }
+      conn_fields[#conn_fields + 1] = { key = "catalog", label = "Catalog", value = form.catalog ~= "" and form.catalog or "(default)", kind = "text" }
+      conn_fields[#conn_fields + 1] = { key = "schema", label = "Schema", value = form.schema ~= "" and form.schema or "(default)", kind = "text" }
+    else
+      conn_fields[#conn_fields + 1] = { key = "mode", label = "Mode", value = mode_label, kind = "cycle" }
+    end
+    if not is_db and form.mode == "structured" then
       if is_sq then
         conn_fields[#conn_fields + 1] = {
           key = "path",
@@ -364,12 +415,12 @@ function M.open(opts)
         conn_fields[#conn_fields + 1] = { key = "user", label = "User", value = form.user ~= "" and form.user or "(default)", kind = "text" }
         conn_fields[#conn_fields + 1] = { key = "auth", label = "Password", value = describe_secret(form.auth_mode, form), kind = "picker" }
       end
-    else
+    elseif not is_db then
       conn_fields[#conn_fields + 1] = { key = "auth", label = "URL Source", value = describe_secret(form.auth_mode, form), kind = "picker" }
     end
 
     local sec_fields = {}
-    if not is_sq then
+    if not is_sq and not is_db then
       sec_fields[#sec_fields + 1] = { key = "tls_mode", label = "TLS", value = form.tls_mode, kind = "cycle" }
       if form.tls_mode == "verify-full" or form.tls_mode == "verify-ca" then
         sec_fields[#sec_fields + 1] = {
@@ -381,7 +432,15 @@ function M.open(opts)
       end
     end
     sec_fields[#sec_fields + 1] = { key = "environment", label = "Env", value = form.environment, kind = "cycle" }
-    sec_fields[#sec_fields + 1] = { key = "readonly", label = "Read-only", value = form.readonly and "on (RO)" or "off", kind = "toggle" }
+    if is_db and form.scope ~= "ephemeral" then
+      local value = form.remember_signin and "on" or "off"
+      if form.remember_signin and not store.keychain_info().available then
+        value = "on (store unavailable)"
+      end
+      sec_fields[#sec_fields + 1] = { key = "remember_signin", label = "Remember sign-in", value = value, kind = "toggle" }
+    elseif not is_db then
+      sec_fields[#sec_fields + 1] = { key = "readonly", label = "Read-only", value = form.readonly and "on (RO)" or "off", kind = "toggle" }
+    end
     sec_fields[#sec_fields + 1] = { key = "history", label = "History", value = form.history and "on" or "off", kind = "toggle" }
     sec_fields[#sec_fields + 1] = { key = "scope", label = "Save to", value = scope_label(form.scope), kind = "cycle" }
 
@@ -445,16 +504,18 @@ function M.open(opts)
       local is_cycle = item.kind == "cycle"
       local is_picker = item.kind == "picker"
       local extra_w = is_cycle and 4 or (is_picker and 3 or 2)
-      local max_val_w = math.max(16, width - 18 - extra_w)
+      local label_width = math.max(12, ui_comp.display_width(item.label))
+      local val_start = 6 + label_width
+      local max_val_w = math.max(16, width - val_start - extra_w)
       local val_str = ui_comp.truncate_display(one_line(item.value), max_val_w)
       local display_val = is_cycle and ("‹ " .. val_str .. " ›") or val_str
-      local text = one_line(string.format("    %-12s  %s", item.label, display_val))
+      local label = ui_comp.pad_display(item.label, label_width)
+      local text = one_line("    " .. label .. "  " .. display_val)
       lines[#lines + 1] = text
       row_meta[#lines] = { key = item.key, kind = (item.kind == "toggle") and "cycle" or item.kind }
       nav_lines[#nav_lines + 1] = #lines
-      hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 16, hl = "QaeroColumnHeader" }
+      hls[#hls + 1] = { line = lnum, col_start = 4, col_end = val_start - 2, hl = "QaeroColumnHeader" }
 
-      local val_start = 18
       local inner_start = is_cycle and (val_start + #"‹ ") or val_start
       local inner_end = inner_start + #val_str
       if is_cycle then
@@ -481,14 +542,18 @@ function M.open(opts)
       push_action_row(
         "action_paste_url",
         "u",
-        "Fill clipboard URL (" .. security.redact(form.clipboard_url):sub(1, 28) .. ")",
+        is_jdbc_url(form.clipboard_url) and "Import JDBC URL from clipboard"
+          or ("Fill clipboard URL (" .. security.redact(form.clipboard_url):sub(1, 28) .. ")"),
         "detected",
         "QaeroConnected"
       )
     else
-      push_action_row("action_paste_url", "u", "Paste URL / SQLite Path", nil, "QaeroButton")
+      local label = form.driver == "databricks" and "Paste JDBC URL" or "Paste URL / SQLite Path"
+      push_action_row("action_paste_url", "u", label, nil, "QaeroButton")
     end
-    push_action_row("action_import_dotenv", "E", "Import from .env", nil, "QaeroButton")
+    if form.driver ~= "databricks" then
+      push_action_row("action_import_dotenv", "E", "Import from .env", nil, "QaeroButton")
+    end
 
     local conn_fields, sec_fields = compute_sections()
     push("")
@@ -504,14 +569,25 @@ function M.open(opts)
     end
 
     push("")
-    push_action_row("action_test", "t", "Test connection", nil, "QaeroAccent")
+    local test_label = form.driver == "databricks" and "Sign in with browser and test" or "Test connection"
+    push_action_row("action_test", "t", test_label, nil, "QaeroAccent")
     local save_label = form.is_edit and "Save changes" or "Save & connect"
     push_action_row("action_save", "s", save_label, nil, "QaeroConnected")
 
     if form.status_line and form.status_line ~= "" then
       push("")
       for _, sl in ipairs(vim.split(form.status_line:gsub("\r\n", "\n"), "\n", { plain = true })) do
-        push("  " .. sl, form.status_hl or "QaeroHint")
+        local indent = "  " .. (sl:match("^%s*") or "")
+        local remaining = vim.trim(sl)
+        local available = math.max(1, width - ui_comp.display_width(indent) - 2)
+        while remaining ~= "" do
+          local chunk, truncated = ui_comp.truncate_display(remaining, available, "")
+          if truncated then
+            chunk = chunk:match("^(.*)%s+%S*$") or chunk
+          end
+          push(indent .. chunk, form.status_hl or "QaeroHint")
+          remaining = vim.trim(remaining:sub(#chunk + 1))
+        end
       end
     end
 
@@ -550,8 +626,12 @@ function M.open(opts)
   local function close_modal(skip_on_close)
     form.pending_secret = nil -- always wipe in-memory secret
     if win and vim.api.nvim_win_is_valid(win) then
+      local restore_focus = vim.api.nvim_get_current_win() == win
       vim.api.nvim_win_close(win, true)
       win = nil
+      if restore_focus and vim.api.nvim_win_is_valid(prev_win) then
+        vim.api.nvim_set_current_win(prev_win)
+      end
     end
     if not skip_on_close and opts.on_close then
       opts.on_close()
@@ -564,6 +644,9 @@ function M.open(opts)
     render()
 
     rpc.request("profile.parse_url", { url = vim.trim(raw_url) }, function(err, res)
+      if not vim.api.nvim_buf_is_valid(buf) then
+        return
+      end
       if err then
         form.status_line = "✖ " .. security.redact(err.message or "Invalid URL or SQLite path")
         form.status_hl = "QaeroError"
@@ -578,7 +661,17 @@ function M.open(opts)
         form.keychain_account = p.suggested_name
       end
 
-      if is_sqlite_driver(p.driver) then
+      if p.driver == "databricks" then
+        form.driver = "databricks"
+        form.warehouse_host = p.host
+        form.warehouse_port = tostring(p.port)
+        form.http_path = p.http_path
+        form.catalog = p.catalog or ""
+        form.schema = p.schema or ""
+        form.pending_secret = nil
+        form.auth_mode = "none"
+        form.status_line = "Warehouse imported. Press [t] to sign in and test."
+      elseif is_sqlite_driver(p.driver) then
         form.driver = "sqlite"
         form.path = p.path or ""
         form.database = p.database or ""
@@ -612,8 +705,8 @@ function M.open(opts)
         end
       end
       form.status_hl = "QaeroConnected"
-      current_focus_key = "action_test"
       render()
+      move_to_key("action_test")
     end)
   end
 
@@ -624,7 +717,7 @@ function M.open(opts)
       return
     end
     ui_comp.input({
-      title = "Paste URL or SQLite path",
+      title = form.driver == "databricks" and "Paste JDBC URL" or "Paste connection URL or SQLite path",
     }, function(raw)
       if not raw or vim.trim(raw) == "" then
         return
@@ -634,6 +727,9 @@ function M.open(opts)
   end
 
   local function import_dotenv()
+    if form.driver == "databricks" then
+      return
+    end
     local dir = vim.fn.getcwd()
     form.status_line = "Scanning .env* files in " .. dir .. "..."
     form.status_hl = "QaeroHint"
@@ -697,7 +793,10 @@ function M.open(opts)
     end)
   end
 
-  local function test_connection()
+  local function test_connection(on_success)
+    if testing then
+      return
+    end
     local verr = validate_form(form)
     if verr then
       form.status_line = "✖ " .. verr
@@ -714,11 +813,32 @@ function M.open(opts)
       return
     end
 
-    form.status_line = "⏳ Testing connection..."
+    testing = true
+    local is_databricks = payload.driver == "databricks"
+    form.status_line = is_databricks and "Waiting for browser sign-in or warehouse startup…" or "⏳ Testing connection..."
     form.status_hl = "QaeroHint"
     render()
 
+    local conns = require("qaero.connections")
+    local tested = build_profile(form, false)
+    if is_databricks then
+      local original = opts.existing or {}
+      -- Previewing a profile may reuse previously remembered credentials.
+      -- The save RPC enables storage for a newly opted-in profile.
+      payload.remember_signin = original.driver == "databricks"
+        and original.remember_signin == true
+        and original._source == payload.source
+        and original.name == payload.name
+        and original.host == payload.host
+        and (original.port or 443) == payload.port
+        and original.http_path == payload.http_path
+        or nil
+    end
     rpc.request("connection.test", { profile = payload }, function(err, res)
+      testing = false
+      if not vim.api.nvim_buf_is_valid(buf) then
+        return
+      end
       if err then
         local info = require("qaero.connections").classify_error(err.message)
         form.status_line = string.format("✖ [%s] %s\n  Hint: %s", info.category, info.message, info.hint)
@@ -726,21 +846,33 @@ function M.open(opts)
       else
         local sum = res.summary or {}
         local tls_part = (sum.tls_mode and sum.tls_mode ~= "") and (" · TLS=" .. sum.tls_mode) or ""
+        local target = is_databricks and table.concat({ sum.catalog or "?", sum.schema or "?" }, ".")
+          or (sum.database or "?")
         form.status_line = string.format(
-          "✓ Connected: %s (%d ms · db=%s%s)",
+          "✓ Connected: %s (%d ms · %s%s)",
           sum.server_info or sum.driver or "OK",
           res.latency_ms or 0,
-          sum.database or "?",
+          target,
           tls_part
         )
         form.status_hl = "QaeroConnected"
-        current_focus_key = "action_save"
+        tested_profile = tested
+        if on_success and vim.deep_equal(tested, build_profile(form, false)) then
+          on_success()
+          return
+        end
       end
       render()
-    end)
+      if not err then
+        move_to_key("action_save")
+      end
+    end, conns.request_options(payload))
   end
 
   local function save_profile()
+    if testing then
+      return
+    end
     local verr = validate_form(form)
     if verr then
       form.status_line = "✖ " .. verr
@@ -750,8 +882,12 @@ function M.open(opts)
     end
 
     local storage_prof = build_profile(form, false)
-    local sec_pw = (form.mode == "structured") and form.pending_secret or ""
-    local sec_url = (form.mode == "url") and form.pending_secret or ""
+    if storage_prof.driver == "databricks" and not vim.deep_equal(tested_profile, storage_prof) then
+      test_connection(save_profile)
+      return
+    end
+    local sec_pw = storage_prof.driver ~= "databricks" and form.mode == "structured" and form.pending_secret or ""
+    local sec_url = storage_prof.driver ~= "databricks" and form.mode == "url" and form.pending_secret or ""
 
     form.status_line = "Saving profile..."
     form.status_hl = "QaeroHint"
@@ -759,7 +895,7 @@ function M.open(opts)
 
     store.save({
       scope = form.scope,
-      project_dir = vim.fn.getcwd(),
+      project_dir = storage_prof.base_dir,
       profile = storage_prof,
       secret_password = sec_pw,
       secret_url = sec_url,
@@ -772,6 +908,12 @@ function M.open(opts)
       end
 
       -- If profile was renamed while editing a saved profile, migrate buffer bindings & clean up old name.
+      local original = opts.existing
+      if original and original.driver == "databricks" and original.name == storage_prof.name
+        and (storage_prof.driver ~= original.driver or storage_prof.host ~= original.host
+          or storage_prof.port ~= (original.port or 443) or storage_prof.http_path ~= original.http_path) then
+        require("qaero.connections").disconnect(original.name, function() end)
+      end
       if form.is_edit and form.original_name and form.original_name ~= storage_prof.name then
         local conns = require("qaero.connections")
         if conns.get_active(form.original_name) then
@@ -779,7 +921,11 @@ function M.open(opts)
         end
         conns.rebind_buffers(form.original_name, storage_prof.name)
         if form.original_source == form.scope and form.scope ~= "ephemeral" and form.scope ~= "config" then
-          store.delete(form.original_name, { scope = form.scope })
+          store.delete(form.original_name, { scope = form.scope, project_dir = form.project_dir }, function(delete_err)
+            if delete_err then
+              vim.notify("Qaero: Could not remove the old profile. " .. security.redact(delete_err.message), vim.log.levels.WARN)
+            end
+          end)
         end
       end
 
@@ -890,6 +1036,21 @@ function M.open(opts)
     elseif key == "driver" then
       form.driver = cycle_list(DRIVERS, form.driver, delta)
       render()
+    elseif key == "warehouse_host" or key == "warehouse_port" or key == "http_path" or key == "catalog" or key == "schema" then
+      local labels = {
+        warehouse_host = "Server hostname",
+        warehouse_port = "Port",
+        http_path = "Warehouse HTTP path",
+        catalog = "Default catalog (optional)",
+        schema = "Default schema (optional)",
+      }
+      ui_comp.input({ title = labels[key], default = form[key] }, function(value)
+        if value ~= nil then
+          form[key] = vim.trim(value)
+          render()
+          advance_after_edit()
+        end
+      end)
     elseif key == "path" then
       ui_comp.input({ title = "SQLite file path (or :memory:)", default = form.path }, function(v)
         if v ~= nil then
@@ -958,6 +1119,9 @@ function M.open(opts)
     elseif key == "readonly" then
       form.readonly = not form.readonly
       render()
+    elseif key == "remember_signin" then
+      form.remember_signin = not form.remember_signin
+      render()
     elseif key == "history" then
       form.history = not form.history
       render()
@@ -980,11 +1144,12 @@ function M.open(opts)
       {
         title = "Shortcuts",
         items = {
-          { key = "u", label = "Paste PostgreSQL URL (or fill from clipboard)", action = paste_url },
+          { key = "u", label = "Paste URL (including JDBC) or SQLite path", action = paste_url },
           { key = "E", label = "Import from workspace .env file", action = import_dotenv },
-          { key = "t", label = "Test connection live", action = test_connection },
+          { key = "t", label = "Test connection live", action = function() test_connection() end },
           { key = "s", label = "Save & Connect", desc = "Also <C-s>", action = save_profile },
-          { key = "q", label = "Cancel and wipe unsaved secrets", desc = "Also <Esc>", action = function() close_modal() end },
+          { key = "<Esc>", label = "Back to the previous view", action = function() close_modal() end },
+          { key = "q", label = "Close and discard unsaved edits", action = function() close_modal() end },
         },
       },
     })
@@ -1000,10 +1165,16 @@ function M.open(opts)
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = theme.border_style(),
-    zindex = 60,
+    zindex = 62,
     title = title,
     title_pos = "center",
-    footer = " <CR> Edit · h/l Cycle · ? Help · q Close ",
+    footer = ui_comp.format_key_hints({
+      { key = "<CR>", label = "Edit" },
+      { key = "h/l", label = "Cycle" },
+      { key = "Esc", label = "Back" },
+      { key = "?", label = "Help" },
+      { key = "q", label = "Close" },
+    }, width - 2),
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
@@ -1060,12 +1231,12 @@ function M.open(opts)
 
   map("u", paste_url, "Paste PostgreSQL URL")
   map("E", import_dotenv, "Import from .env file")
-  map("t", test_connection, "Test connection")
+  map("t", function() test_connection() end, "Test connection")
   map("s", save_profile, "Save and connect")
   map("<C-s>", save_profile, "Save and connect")
   map("?", show_modal_help, "Show modal help")
   map("q", function() close_modal() end, "Cancel")
-  map("<Esc>", function() close_modal() end, "Cancel")
+  map("<Esc>", function() close_modal() end, "Back to previous view")
 
   if rpc.is_running() then
     store.sync(function()

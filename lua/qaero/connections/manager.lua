@@ -54,6 +54,9 @@ end
 
 local function describe_auth_short(prof)
   local drv = (prof.driver or ""):lower()
+  if drv == "databricks" then
+    return "browser OAuth"
+  end
   local ref = prof.password or prof.url
   if type(ref) == "table" then
     if ref.keychain then
@@ -108,6 +111,7 @@ end
 ---@return integer, integer
 function M.open(opts)
   opts = opts or {}
+  local prev_win = vim.api.nvim_get_current_win()
   local bind_buf = opts.bind_buf
   if bind_buf and (not vim.api.nvim_buf_is_valid(bind_buf) or vim.bo[bind_buf].filetype ~= "sql") then
     bind_buf = nil
@@ -130,8 +134,12 @@ function M.open(opts)
 
   local function close_win()
     if win and vim.api.nvim_win_is_valid(win) then
+      local restore_focus = vim.api.nvim_get_current_win() == win
       vim.api.nvim_win_close(win, true)
       win = nil
+      if restore_focus and vim.api.nvim_win_is_valid(prev_win) then
+        vim.api.nvim_set_current_win(prev_win)
+      end
     end
   end
 
@@ -312,6 +320,7 @@ function M.open(opts)
     render()
 
     connections.connect(name, { bind_buf = bind_buf }, function(err, entry)
+      if not win or not vim.api.nvim_win_is_valid(win) then return end
       if err then
         status_banner = "✖ " .. security.redact(err.message or "connection failed")
         status_hl = "QaeroError"
@@ -360,24 +369,10 @@ function M.open(opts)
   end
 
   local function do_add()
-    close_win()
     require("qaero.connections.modal").open({
       bind_buf = bind_buf,
       connect_after = true,
-      on_saved = function(saved_name)
-        if opts.on_selected then
-          connections.connect(saved_name, { bind_buf = bind_buf }, function(err, entry)
-            if not err then
-              opts.on_selected(saved_name, entry)
-            end
-          end)
-        else
-          connections.connect(saved_name, { bind_buf = bind_buf })
-        end
-      end,
-      on_close = function()
-        M.open(opts)
-      end,
+      on_saved = do_connect,
     })
   end
 
@@ -389,17 +384,25 @@ function M.open(opts)
     if not existing then
       return
     end
-    close_win()
     require("qaero.connections.modal").open({
       existing = existing,
       connect_after = false,
-      on_saved = function()
-        M.open(opts)
-      end,
-      on_close = function()
-        M.open(opts)
-      end,
+      on_saved = render,
     })
+  end
+
+  local function do_quick_connect()
+    M.quick_connect_prompt(bind_buf, function(err, entry)
+      if not win or not vim.api.nvim_win_is_valid(win) then return end
+      if err then
+        render()
+        return
+      end
+      close_win()
+      if opts.on_selected then
+        opts.on_selected(entry.profile_name, entry)
+      end
+    end)
   end
 
   local function do_delete(name)
@@ -461,6 +464,16 @@ function M.open(opts)
         end,
       }
     end
+    local profile = connections.get_profile_config(name)
+    if profile and profile.driver == "databricks" then
+      items[#items + 1] = {
+        key = "f",
+        label = "Forget Databricks sign-in",
+        action = function()
+          connections.forget_signin(name)
+        end,
+      }
+    end
     items[#items + 1] = {
       key = "D",
       label = "Delete Saved Profile",
@@ -472,35 +485,8 @@ function M.open(opts)
     menu.open_actions("Connection: " .. name, items)
   end
 
-  local function show_help()
-    menu.show_help("Connections Manager Help", {
-      {
-        title = "Selected Profile",
-        items = {
-          { key = "<CR>", label = "Connect / use selected profile" },
-          { key = "m", label = "Open action menu for selected profile", action = open_row_menu },
-          { key = "e", label = "Edit selected profile in modal", action = function() do_edit(selected_profile()) end },
-          { key = "t", label = "Test selected profile live", action = function() do_test(selected_profile()) end },
-          { key = "x", label = "Disconnect selected profile", action = function()
-            local n = selected_profile()
-            if n then connections.disconnect(n, render) end
-          end },
-          { key = "D", label = "Delete saved/project/session profile", action = function() do_delete(selected_profile()) end },
-        },
-      },
-      {
-        title = "New Connections",
-        items = {
-          { key = "a", label = "Add new connection (Modal / URL / .env)", action = do_add },
-          { key = "u", label = "Quick-connect URL (ephemeral session)", action = function()
-            M.quick_connect_prompt(bind_buf, function() render() end)
-          end },
-          { key = "T", label = "Trust project .qaero.json", action = function()
-            store.trust_project_interactive(function() render() end)
-          end },
-        },
-      },
-    })
+  local function commands()
+    require("qaero.core.actions").open_palette({ pane = "connections", profile = selected_profile() })
   end
 
   win = vim.api.nvim_open_win(buf, true, {
@@ -511,10 +497,17 @@ function M.open(opts)
     col = math.max(1, math.floor((vim.o.columns - width) / 2)),
     style = "minimal",
     border = theme.border_style(),
-    zindex = 60,
+    zindex = 61,
     title = " Connections ",
     title_pos = "center",
-    footer = " <CR> Connect · a Add · e Edit · t Test · D Delete · ? Help ",
+    footer = ui_comp.format_key_hints({
+      { key = "<CR>", label = "Connect" },
+      { key = "Esc", label = "Back" },
+      { key = "q", label = "Close" },
+      { key = "a", label = "Add" },
+      { key = "e", label = "Edit" },
+      { key = "?", label = "Commands" },
+    }, width - 2),
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
@@ -535,13 +528,7 @@ function M.open(opts)
     elseif t.kind == "add" then
       do_add()
     elseif t.kind == "quick_url" then
-      M.quick_connect_prompt(bind_buf, function(err)
-        if not err then
-          close_win()
-        else
-          render()
-        end
-      end)
+      do_quick_connect()
     elseif t.kind == "trust_project" then
       store.trust_project_interactive(function()
         render()
@@ -556,9 +543,7 @@ function M.open(opts)
   map("<Up>", function() move_nav(-1) end, "Previous")
   map("<S-Tab>", function() move_nav(-1) end, "Previous")
   map("a", do_add, "Add new connection")
-  map("A", function()
-    require("qaero.core.actions").open_palette({ pane = "connections", profile = selected_profile() })
-  end, "Open Contextual Action Palette")
+  map("A", commands, "Open commands")
   map("e", function() do_edit(selected_profile()) end, "Edit connection")
   map("t", function() do_test(selected_profile()) end, "Test connection")
   map("x", function()
@@ -570,24 +555,16 @@ function M.open(opts)
     end
   end, "Disconnect profile")
   map("D", function() do_delete(selected_profile()) end, "Delete profile")
-  map("u", function()
-    M.quick_connect_prompt(bind_buf, function(err)
-      if not err then
-        close_win()
-      else
-        render()
-      end
-    end)
-  end, "Quick-connect URL")
+  map("u", do_quick_connect, "Quick-connect URL")
   map("T", function()
     store.trust_project_interactive(function()
       render()
     end)
   end, "Trust project .qaero.json")
   map("m", open_row_menu, "Open action menu")
-  map("?", show_help, "Show help")
+  map("?", commands, "Open commands")
   map("q", close_win, "Close")
-  map("<Esc>", close_win, "Close")
+  map("<Esc>", close_win, "Back to previous view")
 
   render()
   -- Sync latest user & project profiles in background

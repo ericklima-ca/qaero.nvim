@@ -29,26 +29,30 @@ type TLSConfig struct {
 // Profile describes a named database connection profile.
 // Secrets are represented via SecretRef and never logged or returned in summaries.
 type Profile struct {
-	ID          string              `json:"id,omitempty"`
-	Name        string              `json:"name"`
-	Driver      string              `json:"driver"` // postgres, sqlite
-	URL         *security.SecretRef `json:"url,omitempty"`
-	Path        string              `json:"path,omitempty"` // SQLite file path or ":memory:"
-	Host        string              `json:"host,omitempty"`
-	Port        int                 `json:"port,omitempty"`
-	Database    string              `json:"database,omitempty"`
-	User        string              `json:"user,omitempty"`
-	Password    *security.SecretRef `json:"password,omitempty"`
-	TLS         *TLSConfig          `json:"tls,omitempty"`
-	Environment string              `json:"environment,omitempty"` // development, staging, production
-	ReadOnly    bool                `json:"readonly,omitempty"`
-	TimeoutMS   int                 `json:"timeout_ms,omitempty"`
-	MaxConns    int32               `json:"max_conns,omitempty"`
-	History     *bool               `json:"history,omitempty"`
-	AI          *bool               `json:"ai,omitempty"`
-	AppName     string              `json:"application_name,omitempty"`
-	Source      string              `json:"source,omitempty"`   // config, user, project, ephemeral
-	BaseDir     string              `json:"base_dir,omitempty"` // used to resolve relative dotenv & sqlite paths
+	ID             string              `json:"id,omitempty"`
+	Name           string              `json:"name"`
+	Driver         string              `json:"driver"` // postgres, sqlite, databricks
+	URL            *security.SecretRef `json:"url,omitempty"`
+	Path           string              `json:"path,omitempty"` // SQLite file path or ":memory:"
+	Host           string              `json:"host,omitempty"`
+	Port           int                 `json:"port,omitempty"`
+	HTTPPath       string              `json:"http_path,omitempty"` // Databricks SQL warehouse endpoint
+	Catalog        string              `json:"catalog,omitempty"`
+	Schema         string              `json:"schema,omitempty"`
+	RememberSignIn bool                `json:"remember_signin,omitempty"` // Databricks browser OAuth
+	Database       string              `json:"database,omitempty"`
+	User           string              `json:"user,omitempty"`
+	Password       *security.SecretRef `json:"password,omitempty"`
+	TLS            *TLSConfig          `json:"tls,omitempty"`
+	Environment    string              `json:"environment,omitempty"` // development, staging, production
+	ReadOnly       bool                `json:"readonly,omitempty"`
+	TimeoutMS      int                 `json:"timeout_ms,omitempty"`
+	MaxConns       int32               `json:"max_conns,omitempty"`
+	History        *bool               `json:"history,omitempty"`
+	AI             *bool               `json:"ai,omitempty"`
+	AppName        string              `json:"application_name,omitempty"`
+	Source         string              `json:"source,omitempty"`   // config, user, project, ephemeral
+	BaseDir        string              `json:"base_dir,omitempty"` // used to resolve relative dotenv & sqlite paths
 }
 
 // Summary is a strictly non-secret representation of a profile safe to return to UI or logs.
@@ -60,6 +64,8 @@ type Summary struct {
 	Host        string `json:"host,omitempty"`
 	Port        int    `json:"port,omitempty"`
 	Database    string `json:"database,omitempty"`
+	Catalog     string `json:"catalog,omitempty"`
+	Schema      string `json:"schema,omitempty"`
 	User        string `json:"user,omitempty"`
 	TLSMode     string `json:"tls_mode,omitempty"`
 	Environment string `json:"environment,omitempty"`

@@ -9,6 +9,7 @@ local core_state = require("qaero.core.state")
 local icons = require("qaero.ui.icons")
 local theme = require("qaero.ui.theme")
 local ui_comp = require("qaero.ui.components")
+local picker = require("qaero.ui.picker")
 
 local M = {}
 
@@ -16,6 +17,12 @@ local ns = vim.api.nvim_create_namespace("qaero_dashboard")
 
 local active_buf = nil
 local active_win = nil
+
+local environment_badges = {
+  development = { "DEV", "QaeroEnvDev" },
+  staging = { "STAGE", "QaeroEnvStaging" },
+  production = { "PROD", "QaeroEnvProd" },
+}
 
 local function format_driver(prof, entry)
   local drv = (entry and entry.summary and entry.summary.driver)
@@ -26,6 +33,8 @@ local function format_driver(prof, entry)
     return "PostgreSQL"
   elseif drv == "sqlite" or drv == "sqlite3" then
     return "SQLite"
+  elseif drv == "databricks" then
+    return "Databricks SQL"
   end
   return drv
 end
@@ -94,6 +103,7 @@ function M.open(opts)
   end
 
   local prev_win = vim.api.nvim_get_current_win()
+  local over_studio = require("qaero.ui.layout").is_open()
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
   vim.bo[buf].bufhidden = "wipe"
@@ -109,11 +119,14 @@ function M.open(opts)
   local status_hl = "QaeroHint"
 
   local function close_and_restore(restore_prev)
+    local closing_win = win
     if win and vim.api.nvim_win_is_valid(win) then
       pcall(vim.api.nvim_win_close, win, true)
     end
-    active_win = nil
-    active_buf = nil
+    if active_win == closing_win then
+      active_win = nil
+      active_buf = nil
+    end
     win = nil
     if restore_prev and prev_win and vim.api.nvim_win_is_valid(prev_win) then
       pcall(vim.api.nvim_set_current_win, prev_win)
@@ -121,7 +134,7 @@ function M.open(opts)
   end
 
   local function compute_width()
-    return math.max(46, math.min(68, math.floor(vim.o.columns * 0.78)))
+    return math.min(vim.o.columns - 4, math.max(46, math.min(68, math.floor(vim.o.columns * 0.78))))
   end
 
   local function open_studio_with_profile(name)
@@ -141,6 +154,15 @@ function M.open(opts)
 
   local render -- forward declaration
 
+  local function finish_connection(name, entry)
+    if opts.on_connected then
+      close_and_restore(false)
+      opts.on_connected(name, entry)
+    else
+      open_studio_with_profile(name)
+    end
+  end
+
   local function connect_profile(name)
     if not name then
       return
@@ -150,6 +172,7 @@ function M.open(opts)
     render()
 
     connections.connect(name, {}, function(err, entry)
+      if not win or not vim.api.nvim_win_is_valid(win) then return end
       if err then
         local info = connections.classify_error(err.message)
         status_line = string.format("%s %s [%s]: %s", icons.get("err"), name, info.category, info.message)
@@ -157,12 +180,25 @@ function M.open(opts)
         render()
         return
       end
-      if opts.on_connected then
-        close_and_restore(false)
-        opts.on_connected(name, entry)
-      else
-        open_studio_with_profile(name)
-      end
+      finish_connection(name, entry)
+    end)
+  end
+
+  local function search_profiles()
+    local names, profiles = ordered_profiles()
+    local items = {}
+    for _, name in ipairs(names) do
+      local profile = profiles[name]
+      items[#items + 1] = {
+        name = name,
+        label = name,
+        meta = table.concat(vim.tbl_filter(function(s) return s ~= "" end, {
+          format_driver(profile, connections.get_active(name)), profile.environment or "", profile.readonly and "RO" or "",
+        }), " · "),
+      }
+    end
+    picker.select(items, { title = "Search connections", placeholder = "Name, driver, or environment..." }, function(item)
+      if item and win and vim.api.nvim_win_is_valid(win) then connect_profile(item.name) end
     end)
   end
 
@@ -182,6 +218,7 @@ function M.open(opts)
       return
     end
     local prev_line = (win and vim.api.nvim_win_is_valid(win)) and vim.api.nvim_win_get_cursor(win)[1] or nil
+    local prev_target = prev_line and row_targets[prev_line]
     local width = compute_width()
 
     local lines = {}
@@ -201,9 +238,10 @@ function M.open(opts)
       return lnum
     end
 
-    push("")
-    push(ui_comp.pad_display("Q A E R O", width - 2, "center"), "QaeroTitle")
-    push(ui_comp.pad_display("Neovim-native SQL workspace", width - 2, "center"), "QaeroHint")
+    push("  " .. icons.get("search") .. " Search connections", "QaeroAccent")
+    row_targets[#lines] = { kind = "search" }
+    nav_lines[#nav_lines + 1] = #lines
+    virt_texts[#virt_texts + 1] = { line = #lines - 1, text = "/  ", hl = "QaeroKeycap" }
 
     local ps = store.project_status()
     if ps and ps.found and not ps.trusted then
@@ -221,18 +259,23 @@ function M.open(opts)
 
     local names, all = ordered_profiles()
     push("")
-    push("  CONNECTIONS", "QaeroSection")
-
     if #names == 0 then
       push("    No connections registered yet.", "QaeroMuted")
       push("    Press [n] to add a PostgreSQL or SQLite connection.", "QaeroHint")
     else
-      local limit = math.min(#names, 9)
-      for i = 1, limit do
+      local recent = {}
+      for _, name in ipairs(core_state.get().recent_connections or {}) do recent[name] = true end
+      local previous_section
+      for i = 1, #names do
         local name = names[i]
         local prof = all[name] or {}
         local entry = connections.get_active(name)
         local is_fav = core_state.is_favorite_connection(name)
+        local section = is_fav and "FAVORITES" or recent[name] and "RECENT CONNECTIONS" or "CONNECTIONS"
+        if section ~= previous_section then
+          push("  " .. section, "QaeroSection")
+          previous_section = section
+        end
 
         local dot = icons.get("disconnected")
         local dot_hl = "QaeroConnectionDisconnected"
@@ -246,24 +289,22 @@ function M.open(opts)
 
         local fav_mark = is_fav and (icons.get("star") .. " ") or "  "
         local drv = format_driver(prof, entry)
-        local env = (prof.environment and prof.environment ~= "") and prof.environment:lower() or nil
-        local meta_parts = { drv }
-        if env then
-          meta_parts[#meta_parts + 1] = env == "production" and "PROD" or env
-        end
-        if prof.readonly then
-          meta_parts[#meta_parts + 1] = "RO"
-        end
-        local meta_str = table.concat(meta_parts, " · ")
+        local summary = entry and entry.summary or prof
+        local env = (summary.environment or ""):lower()
+        local badge = environment_badges[env]
+        local meta = { { drv, "QaeroHint" } }
+        if badge then meta[#meta + 1] = { "  " .. badge[1], badge[2] } end
+        if summary.readonly then meta[#meta + 1] = { "  RO", "QaeroConnectionReadOnly" } end
+        meta[#meta + 1] = { "  " }
 
-        local num_str = tostring(i)
+        local num_str = i <= 9 and tostring(i) or " "
         local display_name = ui_comp.truncate_display(name, math.max(14, width - 34))
         local line = string.format("    %s  %s%s %s", num_str, fav_mark, dot, display_name)
         local lnum = #lines
         lines[#lines + 1] = line
         row_targets[#lines] = { kind = "profile", name = name }
         nav_lines[#nav_lines + 1] = #lines
-        number_targets[num_str] = name
+        if i <= 9 then number_targets[num_str] = name end
 
         hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 5, hl = "QaeroKeycap" }
         local fav_start = 7
@@ -273,38 +314,28 @@ function M.open(opts)
         local dot_start = fav_start + #fav_mark
         hls[#hls + 1] = { line = lnum, col_start = dot_start, col_end = dot_start + #dot, hl = dot_hl }
 
-        local meta_hl = "QaeroHint"
-        if env == "production" then
-          meta_hl = "QaeroConnectionProduction"
-        elseif prof.readonly then
-          meta_hl = "QaeroConnectionReadOnly"
-        end
-        virt_texts[#virt_texts + 1] = { line = lnum, text = meta_str .. "  ", hl = meta_hl }
-      end
-      if #names > limit then
-        push(string.format("    ... and %d more (press [c] to manage all)", #names - limit), "QaeroMuted")
+        virt_texts[#virt_texts + 1] = { line = lnum, text = meta }
       end
     end
 
     push("")
     push("  ACTIONS", "QaeroSection")
     local quick_actions = {
-      { key = "n", label = "New connection", kind = "new", hl = "QaeroConnectionActive" },
-      { key = "w", label = "Restore workspace", kind = "workspace" },
-      { key = "c", label = "Manage connections", kind = "manage" },
-      { key = "h", label = "Query history", kind = "history" },
-      { key = "d", label = "Diagnostics", kind = "diagnostics" },
+      { key = "n", label = "New connection", kind = "new", icon = "plus" },
+      { key = "w", label = "Restore workspace", kind = "workspace", icon = "layout" },
+      { key = "c", label = "Manage connections", kind = "manage", icon = "settings" },
+      { key = "h", label = "Query history", kind = "history", icon = "history" },
+      { key = "d", label = "Diagnostics", kind = "diagnostics", icon = "info" },
     }
     for _, qa in ipairs(quick_actions) do
       local lnum = #lines
-      local line = string.format("    %s  %s", qa.key, qa.label)
+      local glyph = icons.get(qa.icon)
+      local line = string.format("  %s %s", glyph, qa.label)
       lines[#lines + 1] = line
       row_targets[#lines] = { kind = qa.kind }
       nav_lines[#nav_lines + 1] = #lines
-      hls[#hls + 1] = { line = lnum, col_start = 4, col_end = 5, hl = "QaeroKeycap" }
-      if qa.hl then
-        hls[#hls + 1] = { line = lnum, col_start = 7, col_end = #line, hl = qa.hl }
-      end
+      hls[#hls + 1] = { line = lnum, col_start = 2, col_end = 2 + #glyph, hl = "QaeroAccent" }
+      virt_texts[#virt_texts + 1] = { line = lnum, text = qa.key .. "  ", hl = "QaeroKeycap" }
     end
 
     if status_line and status_line ~= "" then
@@ -326,8 +357,8 @@ function M.open(opts)
     end
 
     if win and vim.api.nvim_win_is_valid(win) then
-      local max_h = math.max(12, math.floor(vim.o.lines * 0.82))
-      local height = math.min(max_h, math.max(12, #lines))
+      local max_h = math.max(6, math.floor(vim.o.lines * 0.82))
+      local height = math.min(max_h, #lines)
       pcall(vim.api.nvim_win_set_config, win, {
         relative = "editor",
         width = width,
@@ -335,11 +366,17 @@ function M.open(opts)
         row = math.max(0, math.floor((vim.o.lines - height) / 2) - 1),
         col = math.max(0, math.floor((vim.o.columns - width) / 2)),
       })
-      if prev_line and row_targets[prev_line] then
-        pcall(vim.api.nvim_win_set_cursor, win, { prev_line, 4 })
-      elseif #nav_lines > 0 then
-        pcall(vim.api.nvim_win_set_cursor, win, { nav_lines[1], 4 })
+      local target_line
+      for _, line in ipairs(nav_lines) do
+        local target = row_targets[line]
+        if prev_target and target.kind == prev_target.kind and target.name == prev_target.name then
+          target_line = line
+          break
+        elseif not target_line and target.kind == "profile" then
+          target_line = line
+        end
       end
+      pcall(vim.api.nvim_win_set_cursor, win, { target_line or nav_lines[1] or 1, 2 })
     end
   end
 
@@ -365,32 +402,23 @@ function M.open(opts)
     end
     if t.kind == "profile" then
       connect_profile(t.name)
+    elseif t.kind == "search" then
+      search_profiles()
     elseif t.kind == "trust_project" then
       store.prompt_trust_project(function() render() end)
     elseif t.kind == "new" then
-      close_and_restore(false)
       require("qaero.connections.modal").open({
         connect_after = true,
-        on_saved = function(saved_name)
-          connections.connect(saved_name, {}, function(err)
-            if not err then
-              open_studio_with_profile(saved_name)
-            end
-          end)
-        end,
+        on_saved = connect_profile,
       })
     elseif t.kind == "workspace" then
       open_studio_with_profile(nil)
     elseif t.kind == "manage" then
-      close_and_restore(false)
       require("qaero.connections.manager").open({
-        on_selected = function(name)
-          open_studio_with_profile(name)
-        end,
+        on_selected = finish_connection,
       })
     elseif t.kind == "history" then
-      close_and_restore(false)
-      require("qaero.history").search("")
+      require("qaero.history").search("", { before_open = function() close_and_restore(false) end })
     elseif t.kind == "diagnostics" then
       close_and_restore(false)
       vim.cmd("checkhealth qaero")
@@ -399,6 +427,15 @@ function M.open(opts)
 
   local width = compute_width()
   local init_h = math.min(math.max(12, math.floor(vim.o.lines * 0.78)), 22)
+  local footer = {
+    { key = "<CR>/1-9", label = "Connect" },
+    { key = "q", label = "Close" },
+    { key = "?", label = "Commands" },
+    { key = "f", label = "Star" },
+  }
+  if over_studio then
+    table.insert(footer, 2, { key = "Esc", label = "Back" })
+  end
   win = vim.api.nvim_open_win(buf, true, {
     relative = "editor",
     width = width,
@@ -409,18 +446,13 @@ function M.open(opts)
     border = theme.border_style(),
     zindex = 60,
     title = " " .. icons.get("dashboard") .. " Qaero ",
-    title_pos = "center",
-    footer = ui_comp.format_key_hints({
-      { key = "<CR>/1-9", label = "Connect" },
-      { key = "f", label = "Star" },
-      { key = "?", label = "Help" },
-      { key = "q", label = "Close" },
-    }, width - 2),
+    title_pos = "left",
+    footer = ui_comp.format_key_hints(footer, width - 2),
     footer_pos = "center",
   })
   vim.wo[win].cursorline = true
   vim.wo[win].wrap = false
-  vim.wo[win].winhighlight = theme.winhighlight(true)
+  vim.wo[win].winhighlight = theme.winhighlight(true, { cursorline = "QaeroPickerSelected" })
 
   active_buf = buf
   active_win = win
@@ -471,6 +503,7 @@ function M.open(opts)
   map("c", function() activate_target({ kind = "manage" }) end, "Manage connections")
   map("h", function() activate_target({ kind = "history" }) end, "Recent queries")
   map("d", function() activate_target({ kind = "diagnostics" }) end, "Diagnostics")
+  map("/", search_profiles, "Search all connections")
 
   map("f", function()
     local name = selected_profile()
@@ -511,42 +544,22 @@ function M.open(opts)
   map("e", function()
     local name = selected_profile()
     if name then
-      close_and_restore(false)
       connections.edit_interactive(name)
     end
   end, "Edit selected connection")
 
-  map("a", function()
+  local function commands()
     require("qaero.core.actions").open_palette({ pane = "dashboard", profile = selected_profile() })
-  end, "Open contextual actions")
-
-  map("?", function()
-    local ok_act, actions = pcall(require, "qaero.core.actions")
-    if ok_act then
-      actions.show_help("dashboard")
-    else
-      require("qaero.ui.menu").show_help("Connection Dashboard Shortcuts", {
-        {
-          title = "Navigation & Connections",
-          items = {
-            { key = "1-9 / <CR>", label = "Connect to profile and open SQL Studio" },
-            { key = "f", label = "Star / unstar selected connection" },
-            { key = "t", label = "Test selected connection" },
-            { key = "e", label = "Edit selected connection" },
-            { key = "n", label = "New connection wizard" },
-            { key = "w", label = "Open / restore SQL Studio workspace" },
-            { key = "c", label = "Open full Connections Manager" },
-            { key = "h", label = "Search recent queries" },
-            { key = "d", label = "Run diagnostics (:checkhealth qaero)" },
-            { key = "q / <Esc>", label = "Close dashboard" },
-          },
-        },
-      })
-    end
-  end, "Dashboard help")
+  end
+  map("a", commands, "Open commands")
+  map("?", commands, "Open commands")
 
   map("q", function() close_and_restore(true) end, "Close dashboard")
-  map("<Esc>", function() close_and_restore(true) end, "Close dashboard")
+  map("<Esc>", function()
+    if over_studio then
+      close_and_restore(true)
+    end
+  end, "Back to Studio")
 
   vim.api.nvim_create_autocmd("BufWipeout", {
     buffer = buf,
@@ -559,7 +572,7 @@ function M.open(opts)
 
   render()
   store.sync(function()
-    if active_win and vim.api.nvim_win_is_valid(active_win) then
+    if win and vim.api.nvim_win_is_valid(win) then
       render()
     end
   end)
