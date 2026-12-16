@@ -136,7 +136,10 @@ func (k *linuxSecretTool) Get(account string) (string, error) {
 	cmd.Stdout = &out
 	cmd.Stderr = &errBuf
 	if err := cmd.Run(); err != nil {
-		return "", ErrSecretNotFound
+		if secretToolNoMatch(err, &errBuf) {
+			return "", ErrSecretNotFound
+		}
+		return "", fmt.Errorf("reading secret-tool item %q: %s (%w)", acct, strings.TrimSpace(errBuf.String()), err)
 	}
 	return strings.TrimRight(out.String(), "\r\n"), nil
 }
@@ -163,8 +166,18 @@ func (k *linuxSecretTool) Delete(account string) error {
 		return err
 	}
 	cmd := exec.Command(k.bin, "clear", "service", KeychainService, "account", acct)
-	_ = cmd.Run()
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil && !secretToolNoMatch(err, &errBuf) {
+		return fmt.Errorf("deleting secret-tool item %q: %s (%w)", acct, strings.TrimSpace(errBuf.String()), err)
+	}
 	return nil
+}
+
+// secret-tool uses exit code 1 with no diagnostic when no item matches.
+func secretToolNoMatch(err error, stderr *bytes.Buffer) bool {
+	var exit *exec.ExitError
+	return errors.As(err, &exit) && exit.ExitCode() == 1 && stderr.Len() == 0
 }
 
 type noopKeychain struct{}

@@ -9,7 +9,7 @@ local M = {}
 ---@return boolean ok, string message
 function M.run()
   if vim.fn.executable("go") ~= 1 then
-    local msg = "QaeroBuild: `go` toolchain not found on PATH (install Go 1.24+ from https://go.dev/dl/)."
+    local msg = "QaeroBuild: `go` toolchain not found on PATH (install Go 1.26.11+ from https://go.dev/dl/)."
     vim.notify(msg, vim.log.levels.ERROR)
     return false, msg
   end
@@ -21,7 +21,7 @@ function M.run()
 
   local is_win = vim.fn.has("win32") == 1 or vim.fn.has("win64") == 1
   local out_path = bin_dir .. "/qaero-engine" .. (is_win and ".exe" or "")
-  local version = vim.env.QAERO_VERSION or "0.3.0"
+  local version = vim.env.QAERO_VERSION or "0.4.0"
   local build_date = os.date("!%Y-%m-%dT%H:%M:%SZ")
   local ldflags = string.format(
     "-s -w -X qaero.nvim/engine/internal/app.Version=%s -X qaero.nvim/engine/internal/app.BuildDate=%s",

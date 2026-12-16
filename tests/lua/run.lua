@@ -221,9 +221,8 @@ test("result renderer preserves NULL vs empty string and copies exact underlying
   local first_data_line = st.header_offset + st.last_rendered.data_start_line
   -- Put cursor inside column 2 ("label")
   local line_text = vim.api.nvim_buf_get_lines(st.buf, first_data_line - 1, first_data_line, false)[1]
-  local first_sep = line_text:find("│", 1, true)
-  local second_sep = line_text:find("│", first_sep + 3, true)
-  vim.api.nvim_win_set_cursor(win, { first_data_line, second_sep + 3 })
+  local byte = renderer.col_cursor_byte(st.last_rendered, line_text, 2)
+  vim.api.nvim_win_set_cursor(win, { first_data_line, byte })
 
   local copied, is_null = results.copy_current_cell()
   assert_eq(is_null, false, "copied cell is not null")
@@ -406,6 +405,12 @@ test("Floating Studio layout computes exact sticky-header geometry and toggles c
   assert_true(g.sidebar ~= nil and g.editor ~= nil and g.results_header ~= nil and g.results_body ~= nil and g.drawer ~= nil, "all studio panes computed")
   assert_eq(g.results_header.height, 2, "sticky header is 2 lines tall")
   assert_eq(g.results_body.row, g.results_header.row + 3, "body attaches flush beneath sticky header")
+  assert_eq(g.frame.row + 1, g.outer.row, "frame uses the margin above the workspace")
+  assert_eq(g.frame.col + 1, g.outer.col, "frame uses the margin beside the workspace")
+  assert_eq(g.frame.width, g.outer.width, "frame preserves the workspace width")
+  assert_eq(g.frame.height, g.outer.height, "frame preserves the workspace height")
+  assert_eq(layout.compute_geometry(80, 24, { ascii = true }).frame.border[4], "|", "ASCII side border uses plain text")
+  assert_eq(layout.compute_geometry(140, 44, { border = "none" }).frame, nil, "borderless style omits the frame")
 
   local gz = layout.compute_geometry(140, 44, { mode = "maximized", zoomed_pane = "results", sticky_header = true })
   assert_eq(gz.sidebar, nil, "zoomed results hides sidebar")
@@ -424,16 +429,25 @@ test("Floating Studio layout computes exact sticky-header geometry and toggles c
   assert_true(layout.get_win("editor") ~= nil, "editor float exists")
   assert_true(layout.get_win("sidebar") ~= nil, "sidebar float exists")
   assert_true(layout.get_win("results_body") ~= nil, "results float exists")
+  local frame = vim.api.nvim_win_get_config(layout.get_win("frame"))
+  local editor_win = vim.api.nvim_win_get_config(layout.get_win("editor"))
+  assert_eq(frame.focusable, false, "frame is outside keyboard navigation")
+  assert_true(frame.zindex < editor_win.zindex, "frame sits behind the working panes")
 
   workspace.toggle_maximize()
   assert_eq(layout.get_state().mode, "maximized", "studio maximized")
+  assert_eq(layout.get_win("frame"), nil, "maximized layout uses the full available area")
+  workspace.toggle_maximize()
   workspace.toggle_zoom("editor")
   assert_eq(layout.get_state().zoomed_pane, "editor", "editor pane zoomed")
+  assert_eq(layout.get_win("frame"), nil, "zoomed editor uses its own border")
   workspace.toggle_zoom("editor")
   assert_eq(layout.get_state().zoomed_pane, nil, "zoom restored to 3-pane")
+  assert_true(layout.get_win("frame") ~= nil, "outer frame returns with the centered layout")
 
   workspace.hide()
   assert_eq(layout.is_open(), false, "studio minimized cleanly")
+  assert_eq(layout.get_win("frame"), nil, "minimize removes the frame")
   assert_eq(vim.api.nvim_get_current_win(), code_win, "focus returned to original coding window")
 
   tabs._reset_for_test()
@@ -495,10 +509,9 @@ test("persisted query tabs save/restore dev SQL and skip disk persistence for hi
   config.options.engine.data_dir = nil
 end)
 
--- 11. Minimalist sticky table renderer + Column Quick Stats + nvim-cmp schema completion
-test("column quick stats and schema-aware nvim-cmp candidate generation work accurately", function()
+-- 11. Minimalist sticky table renderer + Column Quick Stats
+test("column quick stats are calculated accurately", function()
   local renderer = require("qaero.results.renderer")
-  local cmp_src = require("qaero.integrations.cmp")
 
   local cols = {
     { name = "id", data_type = "int8", kind = "integer" },
@@ -521,33 +534,13 @@ test("column quick stats and schema-aware nvim-cmp candidate generation work acc
   assert_eq(st.max, 30, "max 30")
   assert_eq(st.sum, 40, "sum 40")
   assert_eq(st.avg, 20, "avg 20")
-
-  -- nvim-cmp alias & dot-completion
-  local mock_cache = {
-    schemas = { public = true, analytics = true },
-    tables = {
-      { schema = "public", name = "orders", kind = "table", row_estimate = 5 },
-      { schema = "public", name = "customers", kind = "table", row_estimate = 5 },
-    },
-    columns = {
-      ["public.orders"] = {
-        { name = "id", extra = { data_type = "bigint", primary_key = true } },
-        { name = "total", extra = { data_type = "numeric(10,2)", primary_key = false } },
-      },
-    },
-  }
-  local tbl_items = cmp_src.build_candidates(mock_cache, "SELECT * FROM public.", "SELECT * FROM public.")
-  assert_eq(#tbl_items, 2, "public. completes 2 tables")
-  local col_items = cmp_src.build_candidates(mock_cache, "SELECT o.", "SELECT o. FROM public.orders o")
-  assert_eq(#col_items, 2, "alias o. completes 2 columns of public.orders")
 end)
 
--- 12. SQLite URL detection, profile preparation, modal rendering, and main-schema cmp completion
-test("SQLite URL detection, profile prep, modal rendering, and main-schema cmp completion work", function()
+-- 12. SQLite URL detection, profile preparation, modal rendering
+test("SQLite URL detection, profile prep, modal rendering work", function()
   local connections = require("qaero.connections")
   local security = require("qaero.security")
   local modal = require("qaero.connections.modal")
-  local cmp_src = require("qaero.integrations.cmp")
 
   assert_eq(connections.is_connection_url("sqlite:///tmp/app.db"), true, "sqlite:// URL recognized")
   assert_eq(connections.is_connection_url("file:./dev.db"), true, "file: URI recognized")
@@ -596,30 +589,196 @@ test("SQLite URL detection, profile prep, modal rendering, and main-schema cmp c
   if win and vim.api.nvim_win_is_valid(win) then
     vim.api.nvim_win_close(win, true)
   end
+end)
 
-  -- nvim-cmp resolves SQLite `main` schema aliases and bare table labels
-  local sq_cache = {
-    schemas = { main = true },
-    tables = {
-      { schema = "main", name = "notes", kind = "table" },
-    },
-    columns = {
-      ["main.notes"] = {
-        { name = "id", extra = { data_type = "INTEGER", primary_key = true } },
-        { name = "body", extra = { data_type = "TEXT", primary_key = false } },
-      },
-    },
-  }
-  local gen_items = cmp_src.build_candidates(sq_cache, "SELECT * FROM ", "SELECT * FROM ")
-  local saw_bare_notes = false
-  for _, it in ipairs(gen_items) do
-    if it.label == "notes" then
-      saw_bare_notes = true
+test("Databricks form remembers only after save and can forget the sign-in", function()
+  local jdbc = "jdbc:databricks://workspace.example:443;httpPath=/sql/1.0/warehouses/abc"
+  local connections = require("qaero.connections")
+  local rpc = require("qaero.rpc.client")
+  local store = require("qaero.connections.store")
+  local modal = require("qaero.connections.modal")
+  local getreg, request, save, get = vim.fn.getreg, rpc.request, store.save, connections.get_profile_config
+  local win
+  local ok, err = pcall(function()
+    vim.fn.getreg = function() return jdbc end
+    local tested, saved, forgotten
+    rpc.request = function(method, params, cb, opts)
+      if method == "profile.list" then
+        cb(nil, { user_connections = {}, project = { found = false } })
+      elseif method == "profile.parse_url" then
+        assert_eq(params.url, jdbc)
+        cb(nil, { parsed = {
+          driver = "databricks", suggested_name = "analytics", host = "workspace.example", port = 443,
+          http_path = "/sql/1.0/warehouses/abc", catalog = "main", schema = "reports",
+        } })
+      elseif method == "connection.test" then
+        assert_eq(opts.timeout_ms, 310000)
+        tested = params.profile
+        cb(nil, { summary = { driver = "databricks", catalog = "main", schema = "reports" } })
+      elseif method == "connection.forget_signin" then
+        forgotten = params.profile
+        cb(nil, { forgotten = true })
+      else
+        error("unexpected request: " .. method)
+      end
     end
+    store.save = function(args, cb)
+      assert_true(tested, "live test runs before saving")
+      saved = args.profile
+      cb(nil, { profile = saved })
+    end
+    local buf
+    buf, win = modal.open({ connect_after = false })
+    local keys = {}
+    for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(buf, "n")) do
+      keys[mapping.lhs] = mapping.callback
+    end
+    keys.u()
+    local rendered = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
+    assert_true(rendered:find("Databricks SQL", 1, true))
+    assert_true(rendered:find("Sign in with browser", 1, true))
+    assert_true(connections.is_connection_url(jdbc))
+    for line, text in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
+      if text:find("Remember sign-in", 1, true) then
+        vim.api.nvim_win_set_cursor(win, { line, 2 })
+        keys["<CR>"]()
+        break
+      end
+    end
+    keys.s()
+    assert_eq(tested.http_path, "/sql/1.0/warehouses/abc")
+    assert_eq(tested.catalog, "main")
+    assert_eq(tested.schema, "reports")
+    assert_eq(tested.remember_signin, nil, "preview does not save a new credential")
+    assert_eq(saved.remember_signin, true)
+    assert_eq(saved.name, "analytics")
+    assert_eq(saved.http_path, tested.http_path)
+    assert_eq(saved.password, nil)
+    assert_eq(saved.url, nil)
+    connections.get_profile_config = function() return saved end
+    connections.forget_signin(saved.name)
+    assert_eq(forgotten.name, saved.name)
+    assert_eq(forgotten.remember_signin, true)
+    assert_eq(forgotten.http_path, saved.http_path)
+  end)
+  vim.fn.getreg, rpc.request, store.save, connections.get_profile_config = getreg, request, save, get
+  if win and vim.api.nvim_win_is_valid(win) then
+    vim.api.nvim_win_close(win, true)
   end
-  assert_true(saw_bare_notes, "SQLite main tables complete as bare table names")
-  local sq_cols = cmp_src.build_candidates(sq_cache, "SELECT n.", "SELECT n. FROM notes n")
-  assert_eq(#sq_cols, 2, "unqualified SQLite table alias completes main.notes columns")
+  if not ok then error(err) end
+end)
+
+test("SQL completion follows the bound connection and scopes qualified names", function()
+  local connections = require("qaero.connections")
+  local rpc = require("qaero.rpc.client")
+  local completion = require("qaero.integrations.cmp")
+  local blink = require("qaero.integrations.blink").new()
+  local buf = vim.api.nvim_create_buf(false, true)
+  vim.bo[buf].filetype = "sql"
+  local entry = { connection_id = "completion-test", state = "connected", summary = {}, capabilities = {} }
+  local get_profile, get_active, request = connections.get_buffer_profile, connections.get_active, rpc.request
+  local calls = {}
+  connections.get_buffer_profile = function(b) return b == buf and "completion-test" or nil end
+  connections.get_active = function() return entry end
+  rpc.request = function(method, params, cb)
+    calls[#calls + 1] = vim.deepcopy(params)
+    local result = { objects = {} }
+    if method == "metadata.find_tables" then
+      local driver = entry.summary.driver
+      if driver == "postgres" and params.pattern == "" then
+        result = { tables = {} }
+        for i = 1, 300 do
+          result.tables[i] = { schema = "public", name = "early_" .. i }
+        end
+      else
+        result = { tables = {
+          driver == "sqlite" and { schema = "main", name = "notes" } or { schema = "public", name = "late_table" },
+        } }
+      end
+    elseif params.kind == "catalogs" then
+      result.objects = { { name = "sales" }, { name = "support" } }
+    elseif params.kind == "schemas" then
+      if entry.summary.driver == "databricks" then
+        result.objects = { { name = "reporting" } }
+      elseif entry.summary.driver == "sqlite" then
+        result.objects = { { name = "main" }, { name = "attached" } }
+      else
+        result.objects = { { name = "public" }, { name = "empty_schema" } }
+      end
+    elseif params.kind == "tables" then
+      local name = params.catalog and (params.catalog .. " table")
+        or (params.schema == "attached" and "attached_table")
+        or (params.schema == "main" and "notes") or "late_table"
+      result.objects = { { name = name, kind = "table" } }
+    elseif params.kind == "columns" then
+      result.objects = { { name = params.catalog and (params.catalog .. "_id") or "id" } }
+    end
+    vim.schedule(function() cb(nil, result) end)
+  end
+
+  local function complete(line, before, use_blink)
+    local lines = vim.split(line, "\n", { plain = true })
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local cursor = vim.split(before or line, "\n", { plain = true })
+    local row, col = #cursor, #cursor[#cursor]
+    local items
+    if use_blink then
+      blink:get_completions({ bufnr = buf, cursor = { row, col }, line = lines[row] }, function(result) items = result.items end)
+    else
+      completion.complete(buf, row - 1, lines[row], col, function(result) items = result end)
+    end
+    assert_true(vim.wait(1000, function() return items ~= nil end), "completion callback arrived")
+    local by_label = {}
+    for _, item in ipairs(items) do
+      by_label[item.label] = item
+    end
+    return by_label
+  end
+
+  local ok, err = pcall(function()
+    entry.summary = { driver = "postgres", database = "shop" }
+    assert_true(complete("SELECT * FROM shop.").empty_schema, "current database lists empty schemas too")
+    assert_true(complete("SELECT * FROM public.").late_table, "qualified table appears beyond the global snapshot")
+    assert_true(complete("SELECT * FROM late")["public.late_table"], "bare search looks beyond the global snapshot")
+    assert_true(complete("SELECT l. FROM public.late_table l", "SELECT l.").id, "qualified alias still completes columns")
+
+    completion.invalidate(entry.connection_id)
+    entry.summary = { driver = "sqlite", database = "local.sqlite" }
+    local root_items = complete("SELECT * FROM ", nil, true)
+    assert_true(root_items.notes, "blink completes main tables with bare names")
+    assert_true(root_items.attached, "SQLite suggests attached schemas")
+    assert_true(complete("SELECT * FROM attached.").attached_table, "SQLite completes attached tables")
+    assert_true(complete('SELECT * FROM "main".').notes, "quoted SQLite schema completes tables")
+    assert_true(complete("SELECT * FROM\n  main.", nil, true).notes, "qualification works after a newline")
+    assert_eq(complete('SELECT * FROM "notes" '), {}, "space after a complete table name does not reopen suggestions")
+    assert_eq(complete('SELECT * FROM "notes" n '), {}, "space after an alias does not reopen suggestions")
+    assert_eq(complete('SELECT * FROM "notes".'), {}, "a table name in FROM is not a schema qualifier")
+    assert_true(complete('SELECT * FROM "notes", ').notes, "a comma in FROM allows another table")
+    assert_true(complete('SELECT * FROM "notes" JOIN ').notes, "JOIN allows another table")
+    assert_true(complete('SELECT * FROM "notes" WHERE "notes".').id, "a table qualifier in an expression completes columns")
+
+    completion.invalidate(entry.connection_id)
+    entry.summary = { driver = "databricks", catalog = "sales", schema = "reporting" }
+    entry.capabilities = { catalogs = true }
+    assert_true(complete("SELECT * FROM ").support, "Databricks catalogs are suggested")
+    assert_true(complete("SELECT * FROM support.").reporting, "schemas are loaded for the selected catalog")
+    local prefix = "SELECT * FROM `support`.`reporting`."
+    local support = complete(prefix .. "`support t`", prefix .. "`support t", true)
+    assert_eq(support["support table"].textEdit, {
+      newText = "`support table`",
+      range = { start = { line = 0, character = #prefix }, ["end"] = { line = 0, character = #prefix + #"`support t`" } },
+    }, "blink replaces a quoted partial without touching its qualifiers")
+    assert_true(complete("SELECT * FROM sales.reporting.")["sales table"], "same schema has independent table suggestions per catalog")
+    assert_true(complete("SELECT s. FROM support.reporting.`support table` AS s", "SELECT s.").support_id,
+      "column lookups retain the catalog of the aliased table")
+    local count = #calls
+    complete("SELECT * FROM sales.reporting.")
+    assert_eq(#calls, count, "cached metadata avoids repeated requests while typing")
+  end)
+  connections.get_buffer_profile, connections.get_active, rpc.request = get_profile, get_active, request
+  completion.invalidate(entry.connection_id)
+  vim.api.nvim_buf_delete(buf, { force = true })
+  assert_true(ok, err)
 end)
 
 -- 13. SQL-predicate local result filtering (WHERE-style + plain text fallback)
@@ -832,6 +991,7 @@ test("Studio switches all layouts & floating/docked presentations preserving buf
   -- Switch floating -> docked tabpage -> floating without losing tabs or buffers
   assert_eq(workspace.set_presentation("docked"), true, "switched to docked tabpage")
   assert_eq(layout.get_state().presentation, "docked", "presentation is docked")
+  assert_eq(layout.get_win("frame"), nil, "docked presentation uses native split borders")
   assert_true(vim.api.nvim_buf_is_valid(orig_buf), "SQL buffer survived docked switch")
 
   assert_eq(workspace.set_presentation("floating"), true, "switched back to floating")
@@ -873,11 +1033,74 @@ test("Connection Dashboard renders cleanly and error classifier categorizes conn
   local dbuf, dwin = dashboard.open()
   assert_true(vim.api.nvim_buf_is_valid(dbuf) and vim.api.nvim_win_is_valid(dwin), "dashboard opened cleanly")
   local dtext = table.concat(vim.api.nvim_buf_get_lines(dbuf, 0, -1, false), "\n")
-  assert_true(dtext:find("Q A E R O", 1, true) ~= nil, "dashboard shows brand header")
+  assert_true(dtext:find("Search connections", 1, true) ~= nil, "dashboard exposes connection search")
+  assert_true(dtext:find("Q A E R O", 1, true) == nil, "dashboard omits the repeated brand banner")
   assert_true(dtext:find("New connection", 1, true) ~= nil, "dashboard shows New connection action")
   assert_true(dtext:find("Restore workspace", 1, true) ~= nil, "dashboard shows Restore workspace action")
+  local search_map = vim.api.nvim_buf_call(dbuf, function() return vim.fn.maparg("/", "n", false, true) end)
+  assert_true(search_map.buffer == 1, "search has a dashboard-local shortcut")
   dashboard.close()
   assert_eq(dashboard.is_open(), false, "dashboard closed cleanly")
+end)
+
+test("Escape backs through connection views and leaves the startup dashboard open", function()
+  local dashboard = require("qaero.connections.dashboard")
+  local store = require("qaero.connections.store")
+  local parent = vim.api.nvim_get_current_win()
+  local original_sync = store.sync
+  local original_windows = vim.api.nvim_list_wins()
+  local function press(key)
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes(key, true, false, true), "mx", false)
+  end
+  local ok, err = pcall(function()
+    store.sync = function() end
+    local _, dashboard_win = dashboard.open()
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), dashboard_win, "Escape keeps the startup dashboard visible")
+
+    press("n")
+    assert_eq(vim.bo.filetype, "qaero-connection-form")
+    local form_win = vim.api.nvim_get_current_win()
+    press("<CR>")
+    assert_eq(vim.bo.filetype, "qaero-input")
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), form_win, "Escape cancels only the field editor")
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), dashboard_win, "new connection returns to Dashboard")
+
+    press("c")
+    local manager_win = vim.api.nvim_get_current_win()
+    assert_eq(vim.bo.filetype, "qaero-connections")
+    press("a")
+    assert_eq(vim.bo.filetype, "qaero-connection-form")
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), manager_win, "form returns to the same manager window")
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), dashboard_win, "manager returns to Dashboard")
+
+    press("/")
+    assert_eq(vim.bo.filetype, "qaero-picker-prompt")
+    press("<Esc>")
+    assert_eq(vim.api.nvim_get_current_win(), dashboard_win, "picker returns to Dashboard")
+    press("q")
+    assert_true(not dashboard.is_open(), "q explicitly closes the dashboard")
+    assert_eq(vim.api.nvim_get_current_win(), parent, "close restores the original Neovim window")
+  end)
+  store.sync = original_sync
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if not vim.tbl_contains(original_windows, win) then pcall(vim.api.nvim_win_close, win, true) end
+  end
+  if not ok then error(err) end
+end)
+
+test("history summaries skip comments and identify simple SQL targets", function()
+  local summary = require("qaero.history.summary")
+  local title, preview = summary.sql('-- schema note\n; /* skip /* inner */ outer */\nSELECT id FROM public."Order.Items"; SELECT 2;')
+  assert_eq(title, 'SELECT · public."Order.Items"', "qualified relation preserved")
+  assert_eq(preview, 'SELECT id FROM public."Order.Items"', "preview starts at actual SQL and ends at the first statement")
+  assert_eq(summary.sql("SELECT * FROM json_each(document)"), "SELECT", "table functions are not labeled as relations")
+  assert_eq(summary.sql("WITH data AS (SELECT 1) INSERT INTO orders(id) SELECT * FROM data"), "INSERT · orders", "main statement after a CTE recognized")
+  assert_eq(summary.execution({ status = "error", duration_ms = 8 }), "8 ms · Failed", "failure metadata")
 end)
 
 -- 19. Action Registry, contextual prioritization, unavailability safety & Picker fuzzy matching
@@ -953,7 +1176,7 @@ test("Grid semantics, Unicode widths, selection, exact serialization, column pre
     {
       { text = "0", kind = "integer" },
       { is_null = true, kind = "null" },
-      { text = "Ada 🚀 こんにちは", kind = "string" },
+      { text = "Ada │ 🚀 こんにちは", kind = "string" },
       { text = "true", kind = "boolean" },
       { text = "2026-12-04T11:00:00Z", kind = "timestamp" },
       { is_null = true, kind = "null" },
@@ -965,6 +1188,8 @@ test("Grid semantics, Unicode widths, selection, exact serialization, column pre
     max_cell_width = 24,
     lazy_highlights = true,
     fk_map = { customer_id = true },
+    pk_map = { id = true },
+    filtered_columns = { [4] = true },
     col_prefs = { hidden = { [7] = true }, frozen = 1 },
   })
   assert_eq(#rendered.vis_cols, 6, "hidden column 7 excluded from visible columns")
@@ -981,12 +1206,20 @@ test("Grid semantics, Unicode widths, selection, exact serialization, column pre
   assert_true(seen_hls["QaeroValueNumber"], "Number semantic hl")
   assert_true(seen_hls["QaeroValueForeignKey"], "FK semantic hl")
   assert_true(seen_hls["QaeroValueEmptyString"], "EmptyString semantic hl")
-  assert_true(seen_hls["QaeroValueBoolean"], "Boolean semantic hl")
+  assert_true(seen_hls["QaeroValueBooleanFalse"], "false has a muted semantic highlight")
   assert_true(seen_hls["QaeroValueDate"], "Date semantic hl")
   assert_true(seen_hls["QaeroValueJSON"], "JSON semantic hl")
   assert_true(seen_hls["QaeroGridSelection"], "Selection hl")
   assert_true(seen_hls["QaeroGridCursorCell"], "Cursor cell hl")
   assert_true(seen_hls["QaeroGridFrozenSep"], "Frozen divider hl")
+  local header_hls = {}
+  for _, h in ipairs(rendered.header_hls) do header_hls[h.hl] = true end
+  assert_true(header_hls.QaeroGridPrimaryKey, "PK marked in grid header")
+  assert_true(header_hls.QaeroValueForeignKey, "FK marked in grid header")
+  assert_true(header_hls.QaeroGridFiltered, "local predicate column marked in grid header")
+  local spans = renderer.row_cell_spans(rendered, rendered.body_lines[2])
+  local cell = rendered.body_lines[2]:sub(spans[3].byte_start + 1, spans[3].byte_end)
+  assert_eq(vim.trim(cell), rows[2][3].text, "Unicode and literal dividers retain accurate cell spans")
 
   -- Exact serialization preserves full int64 & empty string vs NULL
   local json_out = renderer.serialize_selection(cols, rows, { 1, 3 }, { 1, 2 }, "json")
@@ -1497,8 +1730,8 @@ test("Action Registry enforces SQL file, scratch/tab, results.open, execution co
   assert_true(ok_tr, err_tr)
 end)
 
--- 25. Keymap customization preservation, disabled mappings & dynamic Contextual Help accuracy
-test("ui.keymaps preserves user mappings & disabled entries, and Contextual Help reflects effective shortcuts", function()
+-- 25. Keymap customization preservation, disabled mappings & shared command palette
+test("ui.keymaps preserves user mappings and the shared command palette uses live shortcuts", function()
   local config = require("qaero.config")
   local actions = require("qaero.core.actions")
   local explorer = require("qaero.explorer")
@@ -1535,14 +1768,39 @@ test("ui.keymaps preserves user mappings & disabled entries, and Contextual Help
     assert_eq(by_id["query.execute_statement"].keymap, "<leader>qr", "Action Registry shows custom <leader>qr")
     assert_eq(by_id["query.cancel"].keymap, nil, "Action Registry omits disabled cancel keymap")
 
-    -- Contextual Help reflects live buffer-local deletions & pane-accurate palette shortcut
+    local sql_buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[sql_buf].filetype = "sql"
+    vim.keymap.set("n", "<leader>ep", "<cmd>QaeroExplain<cr>", { buffer = sql_buf, nowait = true })
+    local sql_actions = actions.list({ buf = sql_buf, pane = "editor" }, { include_unavailable = true })
+    for _, item in ipairs(sql_actions) do
+      if item.id == "query.explain" then
+        assert_eq(item.keymap, "<leader>ep", "Action Registry shows the SQL-local Explain shortcut")
+      end
+    end
+    vim.api.nvim_buf_delete(sql_buf, { force = true })
+
+    -- Opening from ? uses the same searchable palette and preserves the origin.
     local ebuf = explorer.ensure_buffer()
     vim.keymap.del("n", "R", { buffer = ebuf })
+    local executed
+    actions.register({
+      id = "test.palette", title = "Palette origin check", category = "Explorer", panes = { "explorer" },
+      description = "Verify the captured Explorer buffer.", execute = function(ctx) executed = ctx.buf end,
+    })
     local hbuf, hwin = actions.show_help("explorer", { buf = ebuf, pane = "explorer" })
-    local htxt = table.concat(vim.api.nvim_buf_get_lines(hbuf, 0, -1, false), "\n")
-    assert_eq(htxt:find("Refresh explorer metadata", 1, true), nil, "unmapped buffer-local shortcut omitted from contextual help")
-    assert_true(htxt:find("[A", 1, true) ~= nil, "Explorer help shows pane-accurate [A] for Action Palette")
-    vim.api.nvim_win_close(hwin, true)
+    assert_eq(vim.bo[hbuf].filetype, "qaero-picker-prompt", "help opens the command search prompt")
+    assert_eq(vim.bo[hbuf].buftype, "prompt", "completion engines recognize command search as a prompt")
+    assert_true(vim.api.nvim_win_is_valid(hwin), "command palette visible")
+    local explorer_actions = actions.list({ buf = ebuf, pane = "explorer" }, { only_pane = "explorer", include_unavailable = true })
+    for _, item in ipairs(explorer_actions) do
+      if item.id == "explorer.refresh" then assert_eq(item.keymap, nil, "removed buffer-local key omitted") end
+    end
+    vim.api.nvim_buf_set_lines(hbuf, 0, -1, false, { "Palette origin check" })
+    vim.api.nvim_exec_autocmds("TextChanged", { buffer = hbuf })
+    for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(hbuf, "n")) do
+      if mapping.lhs == "<CR>" then mapping.callback() end
+    end
+    assert_true(vim.wait(1000, function() return executed == ebuf end), "Enter runs selected command against originating buffer")
     -- Restore explorer buffer cleanly
     pcall(vim.api.nvim_buf_delete, ebuf, { force = true })
   end)

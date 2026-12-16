@@ -13,12 +13,15 @@ import (
 	"qaero.nvim/engine/internal/security"
 )
 
-// ParsedURL holds structured fields extracted from a PostgreSQL or SQLite connection URL/path.
+// ParsedURL holds structured fields extracted from a connection URL or file path.
 type ParsedURL struct {
 	Driver      string `json:"driver"`
 	Path        string `json:"path,omitempty"`
 	Host        string `json:"host"`
 	Port        int    `json:"port"`
+	HTTPPath    string `json:"http_path,omitempty"`
+	Catalog     string `json:"catalog,omitempty"`
+	Schema      string `json:"schema,omitempty"`
 	Database    string `json:"database"`
 	User        string `json:"user"`
 	TLSMode     string `json:"tls_mode"`
@@ -111,8 +114,7 @@ func NormalizePostgresURL(raw string, redactor *security.Redactor) string {
 	return scheme + url.UserPassword(user, pass).String() + "@" + hostAndTail
 }
 
-// ParseConnectionURL parses a postgres://, libpq DSN, Azure `psql "..."`, sqlite://, file:, :memory:, or SQLite file path
-// into structured fields without leaking passwords in errors.
+// ParseConnectionURL extracts PostgreSQL, SQLite, or Databricks settings without exposing credentials in errors.
 func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, string, error) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
@@ -127,6 +129,10 @@ func ParseConnectionURL(raw string, redactor *security.Redactor) (*ParsedURL, st
 		trimmed = strings.TrimSpace(trimmed[1 : len(trimmed)-1])
 	}
 
+	if strings.HasPrefix(strings.ToLower(trimmed), "jdbc:") {
+		parsed, err := parseDatabricksJDBC(trimmed)
+		return parsed, "", err
+	}
 	if IsSQLiteTarget(trimmed) {
 		pathPart, query, isMem, err := ExtractSQLitePath(trimmed)
 		if err != nil {

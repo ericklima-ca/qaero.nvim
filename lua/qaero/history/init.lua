@@ -2,18 +2,9 @@ local rpc = require("qaero.rpc.client")
 local editor = require("qaero.editor")
 local security = require("qaero.security")
 local picker = require("qaero.ui.picker")
-local icons = require("qaero.ui.icons")
+local summary = require("qaero.history.summary")
 
 local M = {}
-
-local function one_line_preview(sql, max_len)
-  max_len = max_len or 72
-  local s = (sql or ""):gsub("%s+", " "):gsub("^%s+", ""):gsub("%s+$", "")
-  if #s > max_len then
-    return s:sub(1, max_len - 1) .. "…"
-  end
-  return s
-end
 
 ---Search local query history and reopen the selected entry in a bound SQL scratchpad.
 ---@param query string|nil
@@ -40,31 +31,30 @@ function M.search(query, opts)
       return
     end
 
-    picker.select(entries, {
+    local items = {}
+    for _, entry in ipairs(entries) do
+      local title, preview = summary.sql(entry.sql)
+      items[#items + 1] = {
+        entry = entry,
+        title = entry.title and entry.title ~= "" and entry.title or title,
+        category = entry.profile_name or "",
+        description = entry.status == "error" and entry.error_summary or preview,
+        meta = summary.execution(entry),
+      }
+    end
+    picker.select(items, {
       title = "Qaero Query History",
+      rich = true,
       initial_query = query or "",
-      format_category = function(e)
-        return e.profile_name or "?"
-      end,
-      format_item = function(e)
-        local fav = e.is_favorite and (icons.get("star") .. " ") or ""
-        local status = e.status == "ok" and icons.get("ok") or (e.status == "canceled" and icons.get("canceled") or icons.get("err"))
-        local label = (e.title and e.title ~= "") and ("[" .. e.title .. "] ") or ""
-        return string.format("%s%s %s%s", fav, status, label, one_line_preview(e.sql, 60))
-      end,
-      format_meta = function(e)
-        local ts = (e.created_at or ""):sub(1, 16):gsub("T", " ")
-        return string.format("%dms · %s", e.duration_ms or 0, ts)
-      end,
+      placeholder = "Search history...",
+      format_icon = function(it) return summary.status(it.entry.status, it.entry.is_favorite) end,
     }, function(chosen)
       if not chosen then
         return
       end
-      editor.open_scratch({
-        profile = chosen.profile_name,
-        sql = chosen.sql,
-        title = (chosen.title and chosen.title ~= "") and chosen.title or string.format("history-%d", chosen.id or 0),
-      })
+      if opts.before_open then opts.before_open() end
+      local entry = chosen.entry
+      editor.open_scratch({ profile = entry.profile_name, sql = entry.sql, title = "History · " .. chosen.title })
     end)
   end)
 end

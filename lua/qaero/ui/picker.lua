@@ -125,15 +125,32 @@ function M.select_native(items, opts, on_choice)
     end
     return ""
   end
+  local rich = opts.rich == true
+  local categories, category_index = {}, 0
+  if opts.filter_categories then
+    local seen = {}
+    for _, item in ipairs(items) do
+      local name = fmt_cat(item)
+      if name ~= "" and not seen[name] then
+        seen[name] = true
+        categories[#categories + 1] = name
+      end
+    end
+  end
 
-  local width = opts.width or math.max(52, math.min(82, math.floor(vim.o.columns * 0.72)))
+  local width = math.min(vim.o.columns - 4, opts.width or math.max(52, math.min(82, math.floor(vim.o.columns * 0.72))))
   local max_list_h = math.max(4, math.min(20, math.floor(vim.o.lines * 0.58)))
   local list_h = math.max(4, math.min(max_list_h, math.max(#(items or {}), 4)))
 
   local prompt_buf = vim.api.nvim_create_buf(false, true)
-  vim.bo[prompt_buf].buftype = "nofile"
+  -- Use an actual prompt so completion engines can distinguish it from an editor buffer.
+  vim.bo[prompt_buf].buftype = "prompt"
   vim.bo[prompt_buf].bufhidden = "wipe"
   vim.bo[prompt_buf].swapfile = false
+  vim.fn.prompt_setprompt(prompt_buf, "")
+  vim.b[prompt_buf].completion = false
+  vim.b[prompt_buf].cmp_enabled = false
+  vim.b[prompt_buf].mini_completion_disable = true
   vim.bo[prompt_buf].filetype = "qaero-picker-prompt"
 
   local list_buf = vim.api.nvim_create_buf(false, true)
@@ -148,43 +165,65 @@ function M.select_native(items, opts, on_choice)
   vim.api.nvim_buf_set_lines(prompt_buf, 0, -1, false, { query })
 
   local filtered = {}
+  local list_rows, row_entries = {}, {}
   local selected_idx = 1
   local closed = false
+  local aug
 
-  local total_h = list_h + 4
+  local total_h = list_h + (rich and 7 or 4)
   local top_row = math.max(1, math.floor((vim.o.lines - total_h) / 2))
   local left_col = math.max(0, math.floor((vim.o.columns - width) / 2))
+  local border = theme.border_style()
+  local inset = border == "none" and 0 or 1
+
+  local frame_buf, frame_win
+  if rich then
+    frame_buf = vim.api.nvim_create_buf(false, true)
+    vim.bo[frame_buf].bufhidden = "wipe"
+    frame_win = vim.api.nvim_open_win(frame_buf, false, {
+      relative = "editor", row = top_row, col = left_col, width = width, height = list_h + 5,
+      focusable = false, style = "minimal", border = border, zindex = 80,
+      title = " " .. ui_comp.sanitize_line(opts.title or "Select") .. " ", title_pos = "left",
+      footer = ui_comp.format_key_hints({
+        { key = icons.is_ascii() and "Up/Down" or "↑↓", label = "Navigate" },
+        { key = "Enter", label = opts.confirm_label or "Select" },
+        #categories > 0 and { key = "Ctrl-g", label = "Category" } or "",
+        { key = "Esc", label = "Back" },
+      }, width - 2), footer_pos = "center",
+    })
+    vim.wo[frame_win].winhighlight = theme.winhighlight(false)
+  end
 
   local list_win = vim.api.nvim_open_win(list_buf, false, {
     relative = "editor",
     width = width,
     height = list_h,
-    row = top_row + 3,
-    col = left_col,
+    row = top_row + (rich and (3 + inset) or 3),
+    col = left_col + (rich and inset or 0),
     style = "minimal",
-    border = theme.border_style(),
-    zindex = 80,
-    footer = ui_comp.format_key_hints({
+    border = rich and "none" or border,
+    zindex = rich and 81 or 80,
+    footer = not rich and ui_comp.format_key_hints({
       { key = "<CR>", label = "Select" },
-      { key = "<Esc>", label = "Cancel" },
-    }, width - 2),
-    footer_pos = "center",
+      { key = "Esc", label = "Back" },
+    }, width - 2) or nil,
+    footer_pos = not rich and "center" or nil,
   })
   vim.wo[list_win].cursorline = true
   vim.wo[list_win].wrap = false
-  vim.wo[list_win].winhighlight = theme.winhighlight(false)
+  vim.wo[list_win].winhighlight = theme.winhighlight(false, { cursorline = "QaeroPickerSelected" })
 
   local prompt_win = vim.api.nvim_open_win(prompt_buf, true, {
     relative = "editor",
     width = width,
     height = 1,
-    row = top_row,
-    col = left_col,
+    row = top_row + (rich and inset or 0),
+    col = left_col + (rich and inset or 0),
     style = "minimal",
-    border = theme.border_style(),
-    zindex = 81,
-    title = " " .. ui_comp.sanitize_line(opts.title or opts.prompt or "Select") .. " ",
-    title_pos = "left",
+    border = rich and "none" or border,
+    zindex = rich and 82 or 81,
+    title = not rich and (" " .. ui_comp.sanitize_line(opts.title or opts.prompt or "Select") .. " ") or nil,
+    title_pos = not rich and "left" or nil,
   })
   vim.wo[prompt_win].wrap = false
   vim.wo[prompt_win].number = false
@@ -197,12 +236,16 @@ function M.select_native(items, opts, on_choice)
       return
     end
     closed = true
+    if aug then pcall(vim.api.nvim_del_augroup_by_id, aug) end
     pcall(vim.cmd, "stopinsert")
     if vim.api.nvim_win_is_valid(prompt_win) then
       pcall(vim.api.nvim_win_close, prompt_win, true)
     end
     if vim.api.nvim_win_is_valid(list_win) then
       pcall(vim.api.nvim_win_close, list_win, true)
+    end
+    if frame_win and vim.api.nvim_win_is_valid(frame_win) then
+      pcall(vim.api.nvim_win_close, frame_win, true)
     end
     if prev_win and vim.api.nvim_win_is_valid(prev_win) then
       pcall(vim.api.nvim_set_current_win, prev_win)
@@ -214,39 +257,105 @@ function M.select_native(items, opts, on_choice)
     end
   end
 
+  local function render_frame()
+    if not frame_win or not vim.api.nvim_win_is_valid(frame_win) then
+      return
+    end
+    local item = filtered[selected_idx] and filtered[selected_idx].item
+    local count = string.format("%d %s", #filtered, opts.count_label or "matches")
+    local heading, label_marks = " ", {}
+    local available = math.max(1, width - #count - 4)
+    if #categories > 0 then
+      for i = 0, #categories do
+        local idx = (category_index + i) % (#categories + 1)
+        local label = " " .. (categories[idx] or "All") .. " "
+        if ui_comp.display_width(heading .. label) <= available then
+          label_marks[#label_marks + 1] = { #heading, #heading + #label, i == 0 and "QaeroTabActive" or "QaeroTabInactive" }
+          heading = heading .. label
+        end
+      end
+    else
+      heading = ui_comp.truncate_display("  " .. (opts.context or ""), available)
+    end
+    local description = item and (opts.details and opts.details(item) or type(item) == "table" and item.description)
+    local unavailable = type(item) == "table" and item.available == false
+    if unavailable then
+      description = item.reason or "Unavailable in this context"
+    end
+    local rule = " " .. string.rep(icons.is_ascii() and "-" or "─", width - 2)
+    local lines = { "", heading, rule }
+    for _ = 1, list_h do lines[#lines + 1] = "" end
+    lines[#lines + 1] = rule
+    lines[#lines + 1] = "  " .. ui_comp.truncate_display(ui_comp.sanitize_line(description or ""), width - 4)
+    vim.api.nvim_buf_set_lines(frame_buf, 0, -1, false, lines)
+    vim.api.nvim_buf_clear_namespace(frame_buf, ns_picker, 0, -1)
+    for _, mark in ipairs(label_marks) do
+      vim.api.nvim_buf_add_highlight(frame_buf, ns_picker, mark[3], 1, mark[1], mark[2])
+    end
+    vim.api.nvim_buf_add_highlight(frame_buf, ns_picker, "QaeroSeparator", 2, 0, -1)
+    vim.api.nvim_buf_add_highlight(frame_buf, ns_picker, "QaeroSeparator", list_h + 3, 0, -1)
+    vim.api.nvim_buf_add_highlight(frame_buf, ns_picker, unavailable and "QaeroStatusWarning" or "QaeroHint", list_h + 4, 0, -1)
+    ui_comp.set_right_virt_text(frame_buf, ns_picker, 1, heading, count .. "  ", "QaeroHint", width, 2)
+  end
+
+  local function sync_selection()
+    if list_rows[selected_idx] and vim.api.nvim_win_is_valid(list_win) then
+      pcall(vim.api.nvim_win_set_cursor, list_win, { list_rows[selected_idx], 0 })
+    end
+    render_frame()
+  end
+
   local function render_list()
     if closed or not vim.api.nvim_buf_is_valid(list_buf) then
       return
     end
     local q = vim.trim(query)
     filtered = {}
-
-    if q == "" then
-      for i, it in ipairs(items or {}) do
-        filtered[#filtered + 1] = { item = it, idx = i, score = 1 }
-      end
-    else
-      for i, it in ipairs(items or {}) do
+    local category = categories[category_index]
+    for i, it in ipairs(items or {}) do
+      if not category or fmt_cat(it) == category then
         local hay = fmt_cat(it) .. " " .. fmt_item(it) .. " " .. fmt_meta(it)
         if type(it) == "table" and it.description then
           hay = hay .. " " .. tostring(it.description)
         end
-        local sc = M.fuzzy_score(q, hay)
+        local sc = q == "" and 1 or M.fuzzy_score(q, hay)
         if sc then
           filtered[#filtered + 1] = { item = it, idx = i, score = sc }
         end
       end
+    end
+    if q ~= "" then
       table.sort(filtered, function(a, b)
         if a.score ~= b.score then
           return a.score > b.score
         end
         return a.idx < b.idx
       end)
+    elseif rich and not category then
+      local groups, order = {}, {}
+      for _, entry in ipairs(filtered) do
+        local name = fmt_cat(entry.item)
+        if not groups[name] then
+          groups[name] = {}
+          order[#order + 1] = name
+        end
+        groups[name][#groups[name] + 1] = entry
+      end
+      for i, name in ipairs(order) do
+        if name == opts.preferred_category then
+          table.remove(order, i)
+          table.insert(order, 1, name)
+          break
+        end
+      end
+      filtered = {}
+      for _, name in ipairs(order) do vim.list_extend(filtered, groups[name]) end
     end
 
     local lines = {}
     local hls = {}
     local virt_texts = {}
+    list_rows, row_entries = {}, {}
 
     if #filtered == 0 then
       lines[1] = "  No matching items."
@@ -256,25 +365,39 @@ function M.select_native(items, opts, on_choice)
       if selected_idx < 1 or selected_idx > #filtered then
         selected_idx = 1
       end
+      local previous_category
       for i, entry in ipairs(filtered) do
         local it = entry.item
         local cat = fmt_cat(it)
         local lbl = ui_comp.sanitize_line(fmt_item(it))
         local meta = ui_comp.sanitize_line(fmt_meta(it))
         local is_unavail = type(it) == "table" and it.available == false
-        local cat_prefix = (cat ~= "") and (string.format("%-11s ", ui_comp.truncate_display(cat:upper(), 11))) or ""
-        local max_lbl_w = math.max(16, width - #cat_prefix - math.min(24, ui_comp.display_width(meta)) - 6)
-        local text = "  " .. cat_prefix .. ui_comp.truncate_display(lbl, max_lbl_w)
-        local lnum = i - 1
-        lines[i] = text
+        if rich and q == "" and not category and cat ~= "" and cat ~= previous_category then
+          lines[#lines + 1] = "  " .. ui_comp.truncate_display(cat:upper(), width - 4)
+          hls[#hls + 1] = { line = #lines - 1, col_start = 0, col_end = -1, hl = "QaeroSection" }
+        end
+        previous_category = cat
+        local glyph, glyph_hl
+        if opts.format_icon then glyph, glyph_hl = opts.format_icon(it) end
+        local glyph_prefix = glyph and glyph ~= "" and (glyph .. " ") or ""
+        local cat_prefix = not rich and cat ~= "" and (ui_comp.pad_display(ui_comp.truncate_display(cat:upper(), 11), 11) .. " ") or ""
+        local max_lbl_w = math.max(1, width - ui_comp.display_width(cat_prefix .. glyph_prefix) - math.min(24, ui_comp.display_width(meta)) - 6)
+        local text = "  " .. cat_prefix .. glyph_prefix .. ui_comp.truncate_display(lbl, max_lbl_w)
+        local lnum = #lines
+        lines[#lines + 1] = text
+        list_rows[i], row_entries[#lines] = #lines, i
 
         if cat_prefix ~= "" then
           hls[#hls + 1] = { line = lnum, col_start = 2, col_end = 2 + #cat_prefix, hl = is_unavail and "QaeroMuted" or "QaeroSection" }
         end
         if is_unavail then
           hls[#hls + 1] = { line = lnum, col_start = 2 + #cat_prefix, col_end = #text, hl = "QaeroMuted" }
-        elseif type(it) == "table" and it.hl then
+        elseif not rich and type(it) == "table" and it.hl then
           hls[#hls + 1] = { line = lnum, col_start = 2 + #cat_prefix, col_end = #text, hl = it.hl }
+        end
+        if glyph_prefix ~= "" and glyph_hl and not is_unavail then
+          local start = 2 + #cat_prefix
+          hls[#hls + 1] = { line = lnum, col_start = start, col_end = start + #glyph_prefix, hl = glyph_hl }
         end
         if meta ~= "" then
           virt_texts[#virt_texts + 1] = {
@@ -298,9 +421,7 @@ function M.select_native(items, opts, on_choice)
       ui_comp.set_right_virt_text(list_buf, ns_picker, vt.line, lines[vt.line + 1] or "", vt.text, vt.hl, width, 2)
     end
 
-    if vim.api.nvim_win_is_valid(list_win) and selected_idx >= 1 and selected_idx <= #filtered then
-      pcall(vim.api.nvim_win_set_cursor, list_win, { selected_idx, 0 })
-    end
+    sync_selection()
   end
 
   local function move_sel(delta)
@@ -308,14 +429,13 @@ function M.select_native(items, opts, on_choice)
       return
     end
     selected_idx = ((selected_idx - 1 + delta) % #filtered) + 1
-    if vim.api.nvim_win_is_valid(list_win) then
-      pcall(vim.api.nvim_win_set_cursor, list_win, { selected_idx, 0 })
-    end
+    sync_selection()
   end
 
   local function confirm_sel()
     if selected_idx >= 1 and filtered[selected_idx] then
-      close_picker(filtered[selected_idx].item)
+      local item = filtered[selected_idx].item
+      if type(item) ~= "table" or item.available ~= false then close_picker(item) end
     else
       close_picker(nil)
     end
@@ -327,14 +447,16 @@ function M.select_native(items, opts, on_choice)
       return
     end
     vim.api.nvim_buf_clear_namespace(prompt_buf, ns_picker, 0, -1)
+    local chunks = { { prompt_prefix, "QaeroAccent" } }
+    if query == "" and opts.placeholder then chunks[#chunks + 1] = { opts.placeholder, "QaeroMuted" } end
     pcall(vim.api.nvim_buf_set_extmark, prompt_buf, ns_picker, 0, 0, {
-      virt_text = { { prompt_prefix, "QaeroAccent" } },
+      virt_text = chunks,
       virt_text_pos = "inline",
       right_gravity = false,
     })
   end
 
-  local aug = vim.api.nvim_create_augroup("QaeroNativePicker_" .. prompt_buf, { clear = true })
+  aug = vim.api.nvim_create_augroup("QaeroNativePicker_" .. prompt_buf, { clear = true })
   vim.api.nvim_create_autocmd({ "TextChanged", "TextChangedI" }, {
     group = aug,
     buffer = prompt_buf,
@@ -345,8 +467,19 @@ function M.select_native(items, opts, on_choice)
       local l = vim.api.nvim_buf_get_lines(prompt_buf, 0, 1, false)[1] or ""
       query = l
       selected_idx = 1
+      update_prompt_prefix()
       render_list()
     end,
+  })
+  vim.api.nvim_create_autocmd("BufWipeout", {
+    group = aug, buffer = prompt_buf, once = true,
+    callback = function() vim.schedule(function() close_picker(nil) end) end,
+  })
+  local windows = { tostring(prompt_win), tostring(list_win) }
+  if frame_win then windows[#windows + 1] = tostring(frame_win) end
+  vim.api.nvim_create_autocmd("WinClosed", {
+    group = aug, pattern = windows,
+    callback = function() vim.schedule(function() close_picker(nil) end) end,
   })
 
   for _, mode in ipairs({ "i", "n" }) do
@@ -362,6 +495,13 @@ function M.select_native(items, opts, on_choice)
     map("<C-k>", function() move_sel(-1) end)
     map("<Up>", function() move_sel(-1) end)
     map("<S-Tab>", function() move_sel(-1) end)
+    if #categories > 0 then
+      map("<C-g>", function()
+        category_index = (category_index + 1) % (#categories + 1)
+        selected_idx = 1
+        render_list()
+      end)
+    end
   end
   vim.keymap.set("n", "q", function() close_picker(nil) end, { buffer = prompt_buf, silent = true, nowait = true })
   vim.keymap.set("n", "j", function() move_sel(1) end, { buffer = prompt_buf, silent = true, nowait = true })
@@ -370,21 +510,29 @@ function M.select_native(items, opts, on_choice)
   -- Allow clicking directly on list items
   vim.keymap.set("n", "<LeftMouse>", function()
     local m = vim.fn.getmousepos()
-    if m and m.winid == list_win and m.line and filtered[m.line] then
-      selected_idx = m.line
-      pcall(vim.api.nvim_win_set_cursor, list_win, { selected_idx, 0 })
+    if m and m.winid == list_win and row_entries[m.line] then
+      selected_idx = row_entries[m.line]
+      sync_selection()
     end
   end, { buffer = list_buf, silent = true })
   vim.keymap.set("n", "<2-LeftMouse>", function()
     local m = vim.fn.getmousepos()
-    if m and m.winid == list_win and m.line and filtered[m.line] then
-      selected_idx = m.line
+    if m and m.winid == list_win and row_entries[m.line] then
+      selected_idx = row_entries[m.line]
       confirm_sel()
     end
   end, { buffer = list_buf, silent = true })
   vim.keymap.set("n", "<CR>", confirm_sel, { buffer = list_buf, silent = true, nowait = true })
   vim.keymap.set("n", "q", function() close_picker(nil) end, { buffer = list_buf, silent = true, nowait = true })
   vim.keymap.set("n", "<Esc>", function() close_picker(nil) end, { buffer = list_buf, silent = true, nowait = true })
+  vim.api.nvim_create_autocmd("CursorMoved", {
+    group = aug, buffer = list_buf,
+    callback = function()
+      if vim.api.nvim_get_current_win() ~= list_win then return end
+      selected_idx = row_entries[vim.api.nvim_win_get_cursor(list_win)[1]] or selected_idx
+      render_frame()
+    end,
+  })
 
   update_prompt_prefix()
   render_list()

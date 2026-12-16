@@ -48,7 +48,7 @@ function M.format_cell_display(cell, max_width, null_display)
     local nl_sym = icons.is_ascii() and "\\n" or "↵"
     text = text:gsub("\r\n", nl_sym):gsub("\n", nl_sym):gsub("\r", nl_sym):gsub("\t", " ")
   end
-  if max_width > 3 and display_width(text) > max_width then
+  if display_width(text) > max_width then
     local truncated = ui_comp.truncate_display(text, max_width)
     return truncated, false, false, true
   end
@@ -70,6 +70,9 @@ function M.classify_cell_hl(cell, col, is_null, is_empty, is_truncated, fk_map)
   if is_empty then
     return "QaeroValueEmptyString"
   end
+  if is_truncated then
+    return "QaeroValueTruncated"
+  end
   if fk_map and col and col.name and fk_map[col.name:lower()] then
     return "QaeroValueForeignKey"
   end
@@ -77,15 +80,14 @@ function M.classify_cell_hl(cell, col, is_null, is_empty, is_truncated, fk_map)
   if kind == "integer" or kind == "float" or kind == "decimal" then
     return "QaeroValueNumber"
   elseif kind == "boolean" then
-    return "QaeroValueBoolean"
+    local value = tostring(cell and cell.text or ""):lower()
+    return (value == "false" or value == "f" or value == "0") and "QaeroValueBooleanFalse" or "QaeroValueBoolean"
   elseif kind == "date" or kind == "timestamp" or kind == "time" then
     return "QaeroValueDate"
   elseif kind == "json" then
     return "QaeroValueJSON"
   elseif kind == "binary" then
     return "QaeroValueBinary"
-  elseif is_truncated then
-    return "QaeroValueTruncated"
   elseif kind == "string" or kind == "uuid" then
     return "QaeroValueString"
   end
@@ -162,6 +164,8 @@ function M.render_table(columns, rows, opts)
   local col_prefs = opts.col_prefs or nil
   local lazy_hl = opts.lazy_highlights == true
   local fk_map = opts.fk_map or nil
+  local pk_map = opts.pk_map or {}
+  local filtered_columns = opts.filtered_columns or {}
   local semantic = opts.semantic_highlighting ~= false
 
   if not columns or #columns == 0 then
@@ -179,7 +183,7 @@ function M.render_table(columns, rows, opts)
       rownum_w = 0,
       show_row_numbers = show_rownums,
       frozen_count = 0,
-      sep = icons.is_ascii() and "|" or "│",
+      sep = " ",
       frozen_sep = icons.is_ascii() and "||" or "┃",
       fk_map = fk_map,
       semantic = semantic,
@@ -193,22 +197,22 @@ function M.render_table(columns, rows, opts)
   local frozen_count = math.max(0, math.min(vcount - 1, (col_prefs and col_prefs.frozen) or 0))
   local custom_widths = (col_prefs and col_prefs.widths) or {}
 
-  local sep = icons.is_ascii() and "|" or "│"
+  local sep = " "
   local frozen_sep = icons.is_ascii() and "||" or "┃"
   local hrule = icons.is_ascii() and "-" or "─"
-  local cross = icons.is_ascii() and "+" or "┼"
   local sort_up = icons.get("sort_asc")
   local sort_dn = icons.get("sort_desc")
 
   local widths = {}
   local header_labels = {}
   local header_types = {}
+  local header_badges = {}
   local col_kinds = {}
 
   for vc = 1, vcount do
     local orig_c = vis_cols[vc]
     local col = columns[orig_c]
-    local name = tostring(col.name or ("col_" .. orig_c))
+    local name = ui_comp.sanitize_line(col.name or ("col_" .. orig_c))
     local eff_kind = col.kind
     if not eff_kind or eff_kind == "other" then
       for r = 1, math.min(nrows, 20) do
@@ -220,12 +224,24 @@ function M.render_table(columns, rows, opts)
       end
     end
     col_kinds[vc] = eff_kind or "other"
-    local glyph = icons.for_kind(eff_kind)
+    local badges = {}
+    if pk_map[name:lower()] then
+      badges[#badges + 1] = { icons.get("pk"), "QaeroGridPrimaryKey" }
+    elseif fk_map and fk_map[name:lower()] then
+      badges[#badges + 1] = { icons.get("fk"), "QaeroValueForeignKey" }
+    end
+    if filtered_columns[orig_c] then
+      badges[#badges + 1] = { icons.get("filter"), "QaeroGridFiltered" }
+    end
+    header_badges[vc] = badges
     local sort_mark = ""
     if sort_col == orig_c then
       sort_mark = sort_asc and (" " .. sort_up) or (" " .. sort_dn)
     end
-    local label = (glyph ~= "" and (glyph .. " " .. name) or name) .. sort_mark
+    local label = name .. sort_mark
+    for i = #badges, 1, -1 do
+      if badges[i][1] ~= "" then label = badges[i][1] .. " " .. label end
+    end
     local dtype = tostring(col.data_type or "")
     header_labels[vc] = label
     header_types[vc] = dtype
@@ -313,10 +329,19 @@ function M.render_table(columns, rows, opts)
       col_end = end_b - 1,
       hl = (sort_col == orig_c) and "QaeroGridHeaderSorted" or "QaeroGridHeader",
     }
+    local badge_start = start_b + 1
+    for _, badge in ipairs(header_badges[vc]) do
+      local glyph, hl = badge[1], badge[2]
+      if glyph ~= "" and padded:sub(badge_start - start_b + 1, badge_start - start_b + #glyph) == glyph then
+        header_hls[#header_hls + 1] = { line = 0, col_start = badge_start, col_end = badge_start + #glyph, hl = hl }
+        badge_start = badge_start + #glyph + 1
+      end
+    end
     hparts[#hparts + 1] = padded
     byte_pos = end_b
   end
   header_lines[1] = table.concat(hparts)
+  table.insert(header_hls, 1, { line = 0, col_start = 0, col_end = #header_lines[1], hl = "QaeroGridHeader" })
 
   -- Optional Type Row
   if show_types then
@@ -354,14 +379,7 @@ function M.render_table(columns, rows, opts)
   end
 
   -- Divider Rule
-  local rule_segs = {}
-  if show_rownums then
-    rule_segs[#rule_segs + 1] = string.rep(hrule, rownum_w + 2)
-  end
-  for vc = 1, vcount do
-    rule_segs[#rule_segs + 1] = string.rep(hrule, widths[vc] + 2)
-  end
-  local rule_line = table.concat(rule_segs, cross)
+  local rule_line = string.rep(hrule, display_width(header_lines[1]))
   local rule_lnum = #header_lines
   header_lines[#header_lines + 1] = rule_line
   header_hls[#header_hls + 1] = { line = rule_lnum, col_start = 0, col_end = #rule_line, hl = "QaeroBorder" }
@@ -369,11 +387,13 @@ function M.render_table(columns, rows, opts)
   -- Body lines
   local body_lines = {}
   local body_hls = {}
+  local row_byte_widths = {}
   local rparts = {} -- reuse scratch array across rows to cut GC pressure dramatically!
   for r = 1, nrows do
     local nparts = 0
     local rpos = 0
     local rlnum = r - 1
+    local non_ascii_widths
 
     if show_rownums then
       local num_str = " " .. pad_cell(tostring(r), rownum_w, true) .. " "
@@ -412,8 +432,16 @@ function M.render_table(columns, rows, opts)
       local disp = frow[vc]
       if display_width(disp) > widths[vc] then
         disp = ui_comp.truncate_display(disp, widths[vc])
+        if not is_trunc and not is_null and not is_empty then
+          is_trunc = true
+          flrow[vc] = flags + 4
+        end
       end
       local padded = " " .. pad_cell(disp, widths[vc], right_align) .. " "
+      if #padded ~= widths[vc] + 2 then
+        non_ascii_widths = non_ascii_widths or {}
+        non_ascii_widths[vc] = #padded
+      end
 
       if not lazy_hl and semantic then
         local hl = M.classify_cell_hl(cell, columns[orig_c], is_null, is_empty, is_trunc, fk_map)
@@ -432,7 +460,9 @@ function M.render_table(columns, rows, opts)
       rpos = rpos + #padded
     end
 
-    body_lines[r] = table.concat(rparts, "", 1, nparts)
+    local line = table.concat(rparts, "", 1, nparts)
+    body_lines[r] = line
+    if non_ascii_widths then row_byte_widths[line] = non_ascii_widths end
   end
 
   local header_count = #header_lines
@@ -485,6 +515,7 @@ function M.render_table(columns, rows, opts)
     vis_cols = vis_cols,
     columns = columns,
     widths = widths,
+    row_byte_widths = row_byte_widths,
     cell_flags = cell_flags,
     rownum_w = rownum_w,
     show_row_numbers = show_rownums,
@@ -511,51 +542,32 @@ function M.row_cell_spans(rendered, line_str)
   local fcnt = rendered.frozen_count or 0
   local show_rn = rendered.show_row_numbers ~= false
 
-  local pos = 1
+  local byte_widths = rendered.row_byte_widths and rendered.row_byte_widths[line_str]
+  local pos = 0
   if show_rn then
-    -- Skip row number prefix up to first separator
-    local div = (fcnt == 0) and sep or sep
-    local s, e = line_str:find(div, pos, true)
-    if not s then
-      return spans
-    end
-    spans.rownum_end = s - 1
-    pos = s
+    pos = rendered.rownum_w + 2
+    spans.rownum_end = pos
   end
 
   for vc = 1, vcount do
-    local div_start, div_end, is_fdiv = nil, nil, false
+    local div_start, div_end, is_fdiv
     if show_rn or vc > 1 then
-      local expected_div = (fcnt > 0 and vc == fcnt + 1) and fsep or sep
-      if line_str:sub(pos, pos + #expected_div - 1) == expected_div then
-        div_start = pos - 1
-        div_end = pos - 1 + #expected_div
-        is_fdiv = (fcnt > 0 and vc == fcnt + 1)
-        pos = pos + #expected_div
-      end
+      is_fdiv = fcnt > 0 and vc == fcnt + 1
+      div_start = pos
+      pos = pos + #(is_fdiv and fsep or sep)
+      div_end = pos
     end
-    local cell_start = pos - 1
-    -- Find next divider
-    local next_pos = nil
-    if vc < vcount then
-      local next_div = (fcnt > 0 and (vc + 1) == fcnt + 1) and fsep or sep
-      local ns = line_str:find(next_div, pos, true)
-      next_pos = ns
-    end
-    local cell_end = next_pos and (next_pos - 1) or #line_str
+    local cell_start = pos
+    pos = pos + ((byte_widths and byte_widths[vc]) or rendered.widths[vc] + 2)
     spans[vc] = {
       vis_index = vc,
       orig_index = rendered.vis_cols[vc],
       byte_start = cell_start,
-      byte_end = cell_end,
+      byte_end = pos,
       div_start = div_start,
       div_end = div_end,
       frozen_div = is_fdiv,
     }
-    if not next_pos then
-      break
-    end
-    pos = next_pos
   end
   return spans
 end

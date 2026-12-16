@@ -20,6 +20,10 @@ store.on_change(function()
   notify_change()
 end)
 
+rpc.on_notification("connection.warning", function(params)
+  vim.notify("Qaero: " .. params.message, vim.log.levels.WARN)
+end)
+
 ---Register a listener called whenever connection or profile states change.
 ---@param fn fun()
 function M.on_change(fn)
@@ -239,6 +243,8 @@ function M.is_connection_url(s)
     or vim.startswith(lower, "sqlite:")
     or vim.startswith(lower, "sqlite3:")
     or vim.startswith(lower, "file:")
+    or vim.startswith(lower, "jdbc:databricks://")
+    or vim.startswith(lower, "jdbc:spark://")
     or lower == ":memory:"
   then
     return true
@@ -277,7 +283,19 @@ function M.quick_connect_url(raw_url, opts, cb)
     local parsed = res.parsed or {}
     local drv = parsed.driver or "postgres"
     local name = opts.name or ("session_" .. (parsed.suggested_name or drv))
-    if drv == "sqlite" then
+    if drv == "databricks" then
+      store.register_ephemeral(name, {
+        name = name,
+        driver = drv,
+        host = parsed.host,
+        port = parsed.port,
+        http_path = parsed.http_path,
+        catalog = parsed.catalog,
+        schema = parsed.schema,
+        environment = "development",
+        history = false,
+      })
+    elseif drv == "sqlite" then
       store.register_ephemeral(name, {
         name = name,
         driver = "sqlite",
@@ -307,7 +325,12 @@ function M.quick_connect_url(raw_url, opts, cb)
   end)
 end
 
----Connect to a configured/saved profile (or quick-connect if `profile_name` is a postgres:// URL).
+-- Leave time for SSO/MFA and a cold SQL warehouse. The engine's deadline expires first.
+function M.request_options(profile)
+  return profile.driver == "databricks" and { timeout_ms = 310000 } or nil
+end
+
+---Connect to a configured/saved profile (or quick-connect to a connection URL).
 ---@param profile_name string
 ---@param opts table|nil { interactive?: boolean, bind_buf?: integer }
 ---@param cb fun(err: table|nil, entry: table|nil)|nil
@@ -344,6 +367,9 @@ function M.connect(profile_name, opts, cb)
   local existing = active[profile_name]
   local conn_id = existing and existing.connection_id or nil
 
+  if payload.driver == "databricks" and interactive then
+    vim.notify("Qaero: Connecting to Databricks. Complete browser sign-in if prompted.", vim.log.levels.INFO)
+  end
   rpc.request("connection.open", {
     connection_id = conn_id,
     profile = payload,
@@ -396,7 +422,15 @@ function M.connect(profile_name, opts, cb)
         vim.log.levels.INFO
       )
     end
-  end)
+  end, M.request_options(payload))
+end
+
+local function clear_active(profile_name)
+  active[profile_name] = nil
+  if default_profile == profile_name then
+    default_profile = M.list_active()[1]
+  end
+  notify_change()
 end
 
 ---Disconnect an active profile.
@@ -411,11 +445,7 @@ function M.disconnect(profile_name, cb)
     return
   end
   local conn_id = entry.connection_id
-  active[profile_name] = nil
-  if default_profile == profile_name then
-    default_profile = M.list_active()[1]
-  end
-  notify_change()
+  clear_active(profile_name)
 
   if not rpc.is_running() then
     if cb then
@@ -435,6 +465,41 @@ function M.disconnect(profile_name, cb)
   end)
 end
 
+---Forget a Databricks sign-in while keeping the connection profile.
+function M.forget_signin(profile_name)
+  local profile = M.get_profile_config(profile_name)
+  if not profile or profile.driver ~= "databricks" then
+    return
+  end
+  local entry = active[profile_name]
+  rpc.request("connection.forget_signin", {
+    profile = {
+      name = profile_name,
+      driver = profile.driver,
+      host = profile.host,
+      port = profile.port,
+      http_path = profile.http_path,
+      source = profile._source or profile.source,
+      base_dir = profile.base_dir,
+      remember_signin = profile.remember_signin,
+    },
+  }, function(err, res)
+    if err then
+      vim.notify("Qaero: " .. security.redact(err.message), vim.log.levels.ERROR)
+      return
+    end
+    if entry and active[profile_name] == entry
+      and (entry.state == "uncertain" or vim.tbl_contains(res.closed_connections or {}, entry.connection_id)) then
+      clear_active(profile_name)
+    end
+    if res.warning then
+      vim.notify("Qaero: " .. res.warning, vim.log.levels.WARN)
+    else
+      vim.notify(string.format("Qaero: Forgot Databricks sign-in for %q.", profile_name), vim.log.levels.INFO)
+    end
+  end)
+end
+
 ---Classify a redacted database connection error into an actionable category.
 ---@param raw_msg string|nil
 ---@return { category: string, hint: string, message: string }
@@ -442,6 +507,13 @@ function M.classify_error(raw_msg)
   local clean = security.redact(tostring(raw_msg or "connection failed"))
   local lower = clean:lower()
 
+  if lower:find("invalid databricks sql warehouse http path", 1, true) then
+    return {
+      category = "Invalid warehouse path",
+      hint = "Copy the full HTTP path from the warehouse Connection details, including any ?o= suffix.",
+      message = clean,
+    }
+  end
   if lower:find("no such host") or lower:find("lookup ") or lower:find("nodename nor servname") or lower:find("temporary failure in name resolution") then
     return {
       category = "DNS failure",
@@ -549,7 +621,7 @@ function M.test(profile_name, cb)
         vim.log.levels.INFO
       )
     end
-  end)
+  end, M.request_options(payload))
 end
 
 ---Return sorted list of removable (non-config) profile names.

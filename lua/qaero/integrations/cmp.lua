@@ -1,376 +1,338 @@
--- Optional schema-aware nvim-cmp completion source for bound Qaero SQL buffers.
--- Uses cached metadata from qaero-engine (never blocks Neovim's UI loop; zero hard dependency on nvim-cmp).
-
+-- Cached database metadata shared by nvim-cmp and blink.cmp.
 local rpc = require("qaero.rpc.client")
 local connections = require("qaero.connections")
+local names = require("qaero.integrations.sql_names")
 
 local M = {}
+local TABLE_LIMIT = 300
+local CACHE_MS = 60000
+local cache = setmetatable({}, { __mode = "k" })
 
-local cache = {
-  -- conn_id -> { tables = TableSummary[], schemas = { [schema] = true }, columns = { ["schema.table"] = ColumnNode[] }, fetching = {} }
-  by_conn = {},
-}
-
-local function ensure_conn_cache(conn_id)
-  local c = cache.by_conn[conn_id]
-  if not c then
-    c = { tables = {}, schemas = {}, columns = {}, fetching = {}, loaded_tables = false }
-    cache.by_conn[conn_id] = c
+local function connection(buf)
+  if not vim.api.nvim_buf_is_valid(buf) or vim.bo[buf].filetype ~= "sql" then
+    return nil
   end
-  return c
+  local profile = connections.get_buffer_profile(buf)
+  local entry = profile and connections.get_active(profile)
+  return entry and entry.state == "connected" and entry or nil
 end
 
-local function fetch_tables_async(conn_id, cb)
-  local c = ensure_conn_cache(conn_id)
-  if c.loaded_tables or c.fetching["__tables"] then
-    if cb then
-      cb()
-    end
-    return
+function M.is_available(buf)
+  return connection(buf) ~= nil
+end
+
+local function quote(name, delimiter)
+  return delimiter .. name:gsub(delimiter, delimiter .. delimiter) .. delimiter
+end
+
+local function find_name(objects, token, postgres)
+  if not token then
+    return nil
   end
-  c.fetching["__tables"] = true
-  rpc.request("metadata.find_tables", {
-    connection_id = conn_id,
-    pattern = "",
-    include_system = false,
-    limit = 300,
-  }, function(err, res)
-    c.fetching["__tables"] = nil
-    if not err and res and type(res.tables) == "table" then
-      c.tables = res.tables
-      c.schemas = {}
-      for _, t in ipairs(c.tables) do
-        if t.schema then
-          c.schemas[t.schema] = true
-        end
+  local name = names.lookup_key(token, postgres)
+  for _, object in ipairs(objects) do
+    if object.name == name then
+      return object.name
+    end
+  end
+  if not postgres then
+    for _, object in ipairs(objects) do
+      if object.name:lower() == name then
+        return object.name
       end
-      c.loaded_tables = true
     end
-    if cb then
-      cb()
-    end
-  end)
-end
-
-local function fetch_columns_async(conn_id, schema, table_name, cb)
-  local c = ensure_conn_cache(conn_id)
-  local key = (schema or "public") .. "." .. table_name
-  if c.columns[key] or c.fetching[key] then
-    if cb then
-      cb()
-    end
-    return
   end
-  c.fetching[key] = true
-  rpc.request("metadata.list", {
-    connection_id = conn_id,
-    kind = "columns",
-    schema = schema or "public",
-    parent = table_name,
-  }, function(err, res)
-    c.fetching[key] = nil
-    if not err and res and type(res.objects) == "table" then
-      c.columns[key] = res.objects
-    end
-    if cb then
-      cb()
-    end
-  end)
 end
 
----Extract simple `FROM/JOIN [schema.]table [AS] alias` mappings from SQL buffer lines.
----@param sql string
----@return table<string, { schema: string, table: string }>
-function M.extract_table_aliases(sql)
-  local aliases = {}
-  local keywords = {
-    WHERE = true,
-    JOIN = true,
-    LEFT = true,
-    RIGHT = true,
-    INNER = true,
-    OUTER = true,
-    CROSS = true,
-    FULL = true,
-    NATURAL = true,
-    LATERAL = true,
-    ON = true,
-    USING = true,
-    GROUP = true,
-    ORDER = true,
-    LIMIT = true,
-    OFFSET = true,
-    FETCH = true,
-    SET = true,
-    VALUES = true,
-    UNION = true,
-    INTERSECT = true,
-    EXCEPT = true,
-    HAVING = true,
-    WINDOW = true,
-    RETURNING = true,
-    SELECT = true,
-    FROM = true,
-    INTO = true,
-    UPDATE = true,
-    DELETE = true,
-    WITH = true,
-    AS = true,
-  }
+local function build_candidates(entry, context, aliases, read)
+  local summary = entry.summary or {}
+  local capabilities = entry.capabilities or {}
+  local driver = summary.driver
+  local postgres = driver == "postgres"
+  local sqlite = driver == "sqlite"
+  local multi_catalog = capabilities.catalogs or driver == "databricks"
+  local default_catalog = multi_catalog and summary.catalog or nil
+  local default_schema = summary.schema or (sqlite and "main") or (postgres and "public")
+  local delimiter = driver == "databricks" and "`" or '"'
+  local qualifiers = context.qualifiers
+  local first = qualifiers[1]
+  local items, seen = {}, {}
+  local incomplete, filtered = false, false
 
-  -- Strip comments and single-quoted literals so keywords inside them are ignored.
-  local cleaned = (sql or "")
-    :gsub("%-%-[^\n]*", " ")
-    :gsub("/%*.-%*/", " ")
-    :gsub("''", " ")
-    :gsub("'[^']*'", " ")
+  local function list(kind, catalog, schema, parent)
+    return read("metadata.list", {
+      kind = kind,
+      catalog = multi_catalog and catalog or nil,
+      schema = schema,
+      parent = parent,
+      include_system = sqlite and kind == "schemas" or nil,
+    }, "objects")
+  end
 
-  local tokens = {}
-  local i = 1
-  local n = #cleaned
-  while i <= n do
-    local ch = cleaned:sub(i, i)
-    if ch:match("%s") then
-      i = i + 1
-    elseif ch == "," or ch == ";" or ch == "(" or ch == ")" then
-      tokens[#tokens + 1] = ch
-      i = i + 1
-    elseif ch:match('[%w_"]') then
-      local s, e = cleaned:find('[%w_\"%.]+', i)
-      if s then
-        tokens[#tokens + 1] = cleaned:sub(s, e)
-        i = e + 1
-      else
-        i = i + 1
+  local function tables(pattern)
+    return read("metadata.find_tables", { pattern = pattern, limit = TABLE_LIMIT }, "tables")
+  end
+
+  local function add(path, kind, detail)
+    local label = table.concat(path, ".")
+    local insert = {}
+    for i, component in ipairs(path) do
+      insert[i] = quote(component, delimiter)
+    end
+    local insert_text = table.concat(insert, ".")
+    if not seen[insert_text] then
+      seen[insert_text] = true
+      items[#items + 1] = {
+        label = label,
+        kind = kind,
+        detail = detail,
+        insertText = insert_text,
+        filterText = context.partial.quoted and insert_text or (path[#path] .. " " .. label),
+      }
+    end
+  end
+
+  local function add_schemas(schemas)
+    for _, schema in ipairs(schemas) do
+      add({ schema.name }, 9, "schema")
+    end
+  end
+
+  local function add_relations(catalog, schema)
+    local kinds = { "tables" }
+    if capabilities.views ~= false then
+      kinds[#kinds + 1] = "views"
+    end
+    if capabilities.materialized_views then
+      kinds[#kinds + 1] = "materialized_views"
+    end
+    for _, kind in ipairs(kinds) do
+      for _, object in ipairs(list(kind, catalog, schema)) do
+        add({ object.name }, 7, (object.kind or "table") .. " · " .. schema)
       end
-    else
-      i = i + 1
     end
   end
 
-  local function is_ident(tok)
-    return tok ~= nil and tok ~= "," and tok ~= ";" and tok ~= "(" and tok ~= ")" and tok:match('^[%a_"]') ~= nil
+  local function catalogs()
+    if multi_catalog then
+      return list("catalogs")
+    end
+    if postgres and summary.database and summary.database ~= "" then
+      return { { name = summary.database } }
+    end
+    return {}
   end
 
-  local function register_rel(rel, alias)
-    local clean = rel:gsub('"', ""):gsub("`", "")
-    local parts = {}
-    for p in clean:gmatch("[^%.]+") do
-      parts[#parts + 1] = p
-    end
-    if #parts == 0 then
+  local function identifier(token)
+    return postgres and not token.quoted and token.text:lower() or token.text
+  end
+
+  local function add_columns(path)
+    local name = identifier(path[#path])
+    local schema = path[#path - 1] and identifier(path[#path - 1]) or nil
+    local catalog = path[#path - 2] and identifier(path[#path - 2]) or nil
+    if catalog and not multi_catalog and (not postgres or catalog ~= summary.database) then
       return
     end
-    local sch, tbl
-    if #parts >= 2 then
-      sch = parts[#parts - 1]
-      tbl = parts[#parts]
-    else
-      sch = nil -- resolved dynamically against cached schemas (public for PG, main for SQLite)
-      tbl = parts[1]
-    end
-    aliases[tbl:lower()] = { schema = sch, table = tbl }
-    if alias then
-      local clean_alias = alias:gsub('"', ""):gsub("`", "")
-      if clean_alias ~= "" then
-        aliases[clean_alias:lower()] = { schema = sch, table = tbl }
+    if not schema then
+      local fallback
+      local matches, loaded = tables(name)
+      if not loaded then
+        return
       end
-    end
-  end
-
-  local idx = 1
-  local total = #tokens
-  while idx <= total do
-    local u = tokens[idx]:upper()
-    if u == "FROM" or u == "JOIN" or u == "UPDATE" or u == "INTO" then
-      idx = idx + 1
-      -- Loop handles comma-separated relations after FROM (e.g., FROM orders o, customers c)
-      while idx <= total do
-        if tokens[idx]:upper() == "ONLY" then
-          idx = idx + 1
-        end
-        local rel = tokens[idx]
-        if not is_ident(rel) or keywords[rel:upper()] then
-          break
-        end
-        idx = idx + 1
-        local alias = nil
-        if idx <= total and tokens[idx]:upper() == "AS" then
-          if idx + 1 <= total and is_ident(tokens[idx + 1]) then
-            alias = tokens[idx + 1]
-            idx = idx + 2
-          else
-            idx = idx + 1
+      for _, relation in ipairs(matches) do
+        if (postgres and relation.name == name) or (not postgres and relation.name:lower() == name:lower()) then
+          fallback = fallback or relation
+          if relation.schema == default_schema and (not default_catalog or not relation.catalog or relation.catalog == default_catalog) then
+            fallback = relation
+            break
           end
-        elseif idx <= total and is_ident(tokens[idx]) and not keywords[tokens[idx]:upper()] then
-          alias = tokens[idx]
-          idx = idx + 1
-        end
-        register_rel(rel, alias)
-        if u == "FROM" and idx <= total and tokens[idx] == "," then
-          idx = idx + 1
-        else
-          break
         end
       end
-    else
-      idx = idx + 1
+      if fallback then
+        schema, catalog, name = fallback.schema, fallback.catalog, fallback.name
+      end
+    end
+    for _, column in ipairs(list("columns", catalog or default_catalog, schema or default_schema, name)) do
+      local extra = column.extra or {}
+      local detail = extra.data_type or "column"
+      add({ column.name }, 5, detail .. (extra.primary_key and " [PK]" or ""))
     end
   end
 
-  return aliases
+  if #qualifiers == 0 then
+    for _, catalog in ipairs(catalogs()) do
+      add({ catalog.name }, 9, postgres and "database" or "catalog")
+    end
+    add_schemas(list("schemas", default_catalog))
+    local relations = tables("")
+    if #relations >= TABLE_LIMIT then
+      local partial = context.partial.text
+      if #partial >= 2 then
+        relations = tables(partial)
+        filtered = true
+      end
+      incomplete = #relations >= TABLE_LIMIT
+    end
+    for _, relation in ipairs(relations) do
+      local catalog, schema = relation.catalog, relation.schema
+      local path = {}
+      if multi_catalog and (catalog or default_catalog) then
+        path[#path + 1] = catalog or default_catalog
+      end
+      if schema and schema ~= "" and not (sqlite and schema == "main") then
+        path[#path + 1] = schema
+      end
+      path[#path + 1] = relation.name
+      add(path, 7, relation.kind or "table")
+    end
+    if not context.relation then
+      local paths = {}
+      for _, path in pairs(aliases) do
+        if not paths[path] then
+          paths[path] = true
+          add_columns(path)
+        end
+      end
+    end
+  elseif #qualifiers == 1 then
+    local alias = aliases[names.lookup_key(first, postgres)]
+    if alias and not context.relation then
+      add_columns(alias)
+    else
+      local catalog = find_name(catalogs(), first, postgres)
+      if catalog then
+        add_schemas(list("schemas", catalog))
+      end
+      local schema = find_name(list("schemas", default_catalog), first, postgres)
+      if schema then
+        add_relations(default_catalog, schema)
+      elseif not catalog and not context.relation and not alias then
+        local name = find_name(tables(identifier(first)), first, postgres)
+        if name then
+          add_columns({ first })
+        end
+      end
+    end
+  elseif #qualifiers == 2 then
+    local catalog = find_name(catalogs(), first, postgres)
+    if catalog then
+      local schema = find_name(list("schemas", catalog), qualifiers[2], postgres)
+      if schema then
+        add_relations(catalog, schema)
+      end
+    elseif not context.relation then
+      add_columns(qualifiers)
+    end
+  elseif #qualifiers == 3 and not context.relation then
+    add_columns(qualifiers)
+  end
+  return items, incomplete, filtered
 end
 
----Build completion items purely from cached metadata + cursor line context (also unit-testable!).
----@param conn_cache table
----@param line_before_cursor string
----@param full_sql string
----@return table[], table|nil pending_col_fetch { schema, table }
-function M.build_candidates(conn_cache, line_before_cursor, full_sql)
-  local items = {}
-  local pending_col = nil
-
-  -- 1. Dot-qualified completion: `<prefix>.<partial>` (either schema.table or alias.column)
-  local qualifier = line_before_cursor:match("([%w_]+)%.([%w_]*)$")
-  if qualifier then
-    local qlow = qualifier:lower()
-
-    -- Check if qualifier matches a known schema -> complete its tables/views
-    if conn_cache.schemas[qualifier] or conn_cache.schemas[qlow] then
-      for _, t in ipairs(conn_cache.tables or {}) do
-        if t.schema and t.schema:lower() == qlow then
-          items[#items + 1] = {
-            label = t.name,
-            kind = 7, -- Class
-            detail = string.format("[%s] %s.%s", t.kind or "table", t.schema, t.name),
-          }
-        end
-      end
-      if #items > 0 then
-        return items, nil
-      end
+local function load(entry, state, key, request, done)
+  if state.pending[key] then
+    table.insert(state.pending[key], done)
+    return
+  end
+  state.pending[key] = { done }
+  request.params.connection_id = entry.connection_id
+  rpc.request(request.method, request.params, function(err, response)
+    local value = not err and response and response[request.field]
+    state.data[key] = type(value) == "table" and value or {}
+    local waiters = state.pending[key]
+    state.pending[key] = nil
+    for _, waiter in ipairs(waiters) do
+      waiter()
     end
+  end)
+end
 
-    -- Check if qualifier matches a table or alias referenced in the query -> complete its columns!
-    local aliases = M.extract_table_aliases(full_sql or "")
-    local ref = aliases[qlow]
-    if not ref then
-      for _, t in ipairs(conn_cache.tables or {}) do
-        if t.name and t.name:lower() == qlow then
-          ref = { schema = t.schema or "public", table = t.name }
-          break
-        end
-      end
-    end
+function M.complete(buf, row, line, col, callback)
+  local entry = connection(buf)
+  if not entry then
+    callback({}, false, false)
+    return
+  end
+  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+  local earlier = row > 0 and (table.concat(lines, "\n", 1, row) .. "\n") or ""
+  local before = line:sub(1, col)
+  local context = names.at_cursor(earlier .. before)
+  if not context or context.partial.first <= #earlier then
+    callback({}, false, false)
+    return
+  end
+  local first = context.partial.first - #earlier
 
-    local function resolve_ref_schema(ref)
-      if ref.schema and ref.schema ~= "" then
-        return ref
-      end
-      local tlow = ref.table:lower()
-      for _, t in ipairs(conn_cache.tables or {}) do
-        if t.name and t.name:lower() == tlow then
-          return { schema = t.schema or "public", table = t.name }
-        end
-      end
-      local fallback = conn_cache.schemas["main"] and "main" or "public"
-      return { schema = fallback, table = ref.table }
-    end
-
-    if ref then
-      ref = resolve_ref_schema(ref)
-      local key = ref.schema .. "." .. ref.table
-      local cols = conn_cache.columns[key]
-      if cols then
-        for _, col in ipairs(cols) do
-          local extra = col.extra or {}
-          local pk = extra.primary_key and " [PK]" or ""
-          items[#items + 1] = {
-            label = col.name,
-            kind = 5, -- Field
-            detail = (extra.data_type or "column") .. pk,
-          }
-        end
-      else
-        pending_col = ref
-      end
-      return items, pending_col
-    end
+  local state = cache[entry]
+  local now = vim.uv.now()
+  if not state or now >= state.expires then
+    state = { data = {}, pending = {}, expires = now + CACHE_MS }
+    cache[entry] = state
   end
 
-  -- 2. General completion: schemas, schema.table, and cached columns for tables referenced in query
-  for sch, _ in pairs(conn_cache.schemas or {}) do
-    items[#items + 1] = {
-      label = sch,
-      kind = 9, -- Module
-      detail = "schema",
-    }
-  end
-  for _, t in ipairs(conn_cache.tables or {}) do
-    local est = t.row_estimate ~= nil and string.format(" (~%d rows)", t.row_estimate) or ""
-    local tbl_label = (t.schema and t.schema ~= "" and t.schema ~= "main") and (t.schema .. "." .. t.name) or t.name
-    items[#items + 1] = {
-      label = tbl_label,
-      filterText = t.name .. " " .. (t.schema or ""),
-      kind = 7, -- Class
-      detail = string.format("[%s]%s", t.kind or "table", est),
-    }
-  end
-
-  local aliases = M.extract_table_aliases(full_sql or "")
-  local seen_cols = {}
-  for _, raw_ref in pairs(aliases) do
-    local ref = raw_ref
-    if not ref.schema or ref.schema == "" then
-      local tlow = ref.table:lower()
-      local matched = nil
-      for _, t in ipairs(conn_cache.tables or {}) do
-        if t.name and t.name:lower() == tlow then
-          matched = { schema = t.schema or "public", table = t.name }
-          break
-        end
-      end
-      ref = matched or { schema = conn_cache.schemas["main"] and "main" or "public", table = ref.table }
+  local sql = table.concat(lines, "\n")
+  local aliases = names.table_aliases(sql, entry.summary and entry.summary.driver == "postgres")
+  local function complete()
+    if connection(buf) ~= entry or cache[entry] ~= state then
+      callback({}, false, false)
+      return
     end
-    local key = ref.schema .. "." .. ref.table
-    local cols = conn_cache.columns[key]
-    if cols then
-      for _, col in ipairs(cols) do
-        if not seen_cols[col.name] then
-          seen_cols[col.name] = true
-          local extra = col.extra or {}
-          items[#items + 1] = {
-            label = col.name,
-            kind = 5, -- Field
-            detail = string.format("%s.%s (%s)", ref.table, col.name, extra.data_type or "?"),
-          }
-        end
+    local requests = {}
+    local items, incomplete, filtered = build_candidates(entry, context, aliases, function(method, params, field)
+      local key = table.concat({
+        method, params.kind or "", params.catalog or "", params.schema or "", params.parent or "", params.pattern or "",
+      }, "\0")
+      if state.data[key] then
+        return state.data[key], true
       end
-    elseif not pending_col then
-      pending_col = ref
+      requests[key] = { method = method, params = params, field = field }
+      return {}, false
+    end)
+
+    local count = vim.tbl_count(requests)
+    if count == 0 then
+      local last = col
+      if context.partial.quoted and not context.partial.closed
+          and line:sub(col + 1, col + 1) == line:sub(first, first) then
+        last = last + 1
+      end
+      for _, item in ipairs(items) do
+        item.textEdit = {
+          newText = item.insertText,
+          range = {
+            start = { line = row, character = first - 1 },
+            ["end"] = { line = row, character = last },
+          },
+        }
+      end
+      callback(items, incomplete, filtered)
+      return
+    end
+    for key, request in pairs(requests) do
+      load(entry, state, key, request, function()
+        count = count - 1
+        if count == 0 then
+          complete()
+        end
+      end)
     end
   end
-
-  return items, pending_col
+  complete()
 end
 
 local source = {}
 
 function source:is_available()
-  local buf = vim.api.nvim_get_current_buf()
-  if vim.bo[buf].filetype ~= "sql" then
-    return false
-  end
-  local prof = connections.get_buffer_profile(buf)
-  if not prof then
-    return false
-  end
-  local entry = connections.get_active(prof)
-  return entry ~= nil and entry.state == "connected"
+  return M.is_available(vim.api.nvim_get_current_buf())
 end
 
 function source:get_trigger_characters()
-  return { "." }
+  return { ".", " " }
+end
+
+function source:get_position_encoding_kind()
+  return "utf-8"
 end
 
 function source:get_debug_name()
@@ -378,50 +340,15 @@ function source:get_debug_name()
 end
 
 function source:complete(params, callback)
-  local buf = vim.api.nvim_get_current_buf()
-  local prof = connections.get_buffer_profile(buf)
-  local entry = prof and connections.get_active(prof)
-  if not entry or entry.state ~= "connected" then
-    callback({ items = {}, isIncomplete = false })
-    return
-  end
-
-  local conn_id = entry.connection_id
-  local c = ensure_conn_cache(conn_id)
-  local line_before = (params.context and params.context.cursor_before_line) or ""
-  local full_sql = table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), "\n")
-
-  if not c.loaded_tables then
-    fetch_tables_async(conn_id, function()
-      local items, pending_col = M.build_candidates(c, line_before, full_sql)
-      if pending_col then
-        fetch_columns_async(conn_id, pending_col.schema, pending_col.table, function()
-          local items2 = M.build_candidates(c, line_before, full_sql)
-          callback({ items = items2, isIncomplete = false })
-        end)
-      else
-        callback({ items = items, isIncomplete = false })
-      end
-    end)
-    return
-  end
-
-  local items, pending_col = M.build_candidates(c, line_before, full_sql)
-  if pending_col then
-    fetch_columns_async(conn_id, pending_col.schema, pending_col.table, function()
-      local items2 = M.build_candidates(c, line_before, full_sql)
-      callback({ items = items2, isIncomplete = false })
-    end)
-    return
-  end
-
-  callback({ items = items, isIncomplete = false })
+  local ctx = params.context
+  local line = ctx.cursor_line
+  M.complete(ctx.bufnr, ctx.cursor.row - 1, line, #ctx.cursor_before_line, function(items, incomplete, filtered)
+    callback({ items = items, isIncomplete = incomplete or filtered })
+  end)
 end
 
 local registered = false
 
----Register the Qaero completion source with nvim-cmp if installed.
----@return boolean
 function M.register()
   if registered then
     return true
@@ -435,13 +362,11 @@ function M.register()
   return true
 end
 
----Invalidate cached completion metadata for a connection.
----@param conn_id string|nil
 function M.invalidate(conn_id)
-  if conn_id then
-    cache.by_conn[conn_id] = nil
-  else
-    cache.by_conn = {}
+  for entry in pairs(cache) do
+    if not conn_id or entry.connection_id == conn_id then
+      cache[entry] = nil
+    end
   end
 end
 

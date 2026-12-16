@@ -1,6 +1,6 @@
 # qaero.nvim
 
-A polished, lightweight, keyboard-first database IDE inside Neovim (`0.11+`), pairing a Neovim-native Lua workspace with a persistent pure-Go database engine (`pgx/v5` for PostgreSQL + `modernc.org/sqlite` for SQLite) over newline-delimited JSON-RPC 2.0.
+A polished, lightweight, keyboard-first database IDE inside Neovim (`0.11+`), pairing a Neovim-native Lua workspace with a persistent pure-Go database engine for PostgreSQL, SQLite, and Databricks SQL over newline-delimited JSON-RPC 2.0.
 
 Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns lazily on first database action). Full Nerd Font and pure-ASCII fallback support across macOS, Linux, and Windows.
 
@@ -86,8 +86,7 @@ Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns
   - Full Nerd Font and 100% pure-ASCII fallback support (`ui.icons = "ascii"` or `false`).
   - Verified responsive degradation from `80×24` laptop/tmux splits up to `200×60` ultrawide displays.
 - **Contextual Action System & Discoverability**:
-  - Searchable Contextual Action Palette (`:QaeroActions`, `a` in Results/Inspector/Dashboard, `A` in Explorer/Connections Manager, `<leader>d:` in Studio SQL tabs) prioritizing actions for the focused component while preserving the originating buffer, cursor, profile, and explorer node.
-  - Dynamic Contextual Help (`?`) generated directly from the live Action Registry and reflecting effective user-configured or disabled keymaps.
+  - **Qaero Commands** (`:QaeroActions`, `?` in Qaero panels, `<leader>d:` in Studio SQL tabs) searches and executes commands from the current pane. It shows active shortcuts, disabled reasons, and a description of the selected command. Press `Ctrl-g` to cycle categories.
   - Zero-dependency native fuzzy Picker (`ui.picker = "native"`), plus optional thin adapters for `Snacks.nvim`, `Telescope.nvim`, and `fzf-lua` (`ui.picker = "auto"`).
   - Optional `which-key.nvim` group registration, `nvim-cmp`, and `blink.cmp` schema-aware completion sources.
 - **Database Explorer (`1:Catalog | 2:History | 3:Saved`)**:
@@ -99,9 +98,10 @@ Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns
 - **Multi-Mode Record Inspector (`v` / `<CR>`)**:
   - Switch between `1:Record`, `2:JSON` (lossless pretty-printed preserving large `int64`/`numeric` precision), and `3:SQL` (PK-based SQL only when table provenance & PK identity are known).
   - Navigate records with `h`/`l`, search fields with `/`, copy fields (`y`) or records (`Y`), and follow real foreign-key relationships (`gf`) with `<C-o>` back navigation.
-- **PostgreSQL & SQLite Engine**:
+- **Database Engine**:
   - PostgreSQL (`pgx/v5`): local, Docker, remote, Azure Flexible Server (including URLs with unencoded `@`/`#` in passwords and `psql` / libpq clipboard paste), validated TLS, live `RAISE NOTICE` streaming, `EXPLAIN` / `EXPLAIN ANALYZE`, server-side cancellation, and `default_transaction_read_only = on`.
   - SQLite (`modernc.org/sqlite`, pure Go, zero CGO): local `.db`/`.sqlite`/`.sqlite3`, `:memory:`, `file:` URIs, `.env` imports, verbatim DDL, `EXPLAIN QUERY PLAN`, and `mode=ro` + `PRAGMA query_only = ON`.
+  - Databricks SQL (official Go driver): browser OAuth, SQL warehouse JDBC URL import, Unity Catalog browsing and completion, query cancellation, and text `EXPLAIN`.
 - **Safe Workspace Persistence**:
   - Persists open SQL tabs, cursor & scroll positions, layout, presentation, recent/favorite connections, explorer expansion, and per-schema column preferences under `~/.local/share/qaero/workspace/` (`0700`/`0600`).
   - **Strictly never persists** credentials, query result rows, or SQL text for `history = false` profiles, and **never auto-executes** restored SQL.
@@ -111,7 +111,7 @@ Zero mandatory UI dependencies. Zero startup overhead (`~0.44 ms`, engine spawns
 ## Requirements
 
 - Neovim `0.11+`
-- Go `1.24+` (for building `qaero-engine` locally via `:QaeroBuild`)
+- Go `1.26.11+` (for building `qaero-engine` locally via `:QaeroBuild`)
 
 ---
 
@@ -168,6 +168,7 @@ return {
       icons = "nerd",             -- true | false | "nerd" | "ascii"
       breadcrumbs = true,
       contextual_help = true,
+      editor_question_palette = false, -- true maps ? to Qaero Commands in Studio SQL tabs
       statusbar = true,
       dashboard = true,
       picker = "auto",            -- "auto" | "native" | "snacks" | "telescope" | "fzf"
@@ -221,13 +222,13 @@ Run `:checkhealth qaero` after installing to verify Neovim compatibility, `qaero
 
 ## Commands & Workflows
 
-Qaero follows a minimal three-layer interaction model: **global Ex commands for top-level operations, the searchable Action Palette (`:QaeroActions`) for contextual operations, and buffer-local keymaps for frequent actions.**
+Qaero follows a minimal three-layer interaction model: **global Ex commands for top-level operations, Qaero Commands (`:QaeroActions`) for contextual operations, and buffer-local keymaps for frequent actions.**
 
 | Command | Purpose |
 | --- | --- |
 | `:Qaero` | Open or toggle the SQL Studio workspace (shows Connection Dashboard on cold start if enabled) |
-| `:QaeroActions` | Open the searchable Contextual Action Palette |
-| `:QaeroConnect [target]` | Connect to a saved profile, `postgres://`, `sqlite://`, `./database.db`, or `:memory:` (opens Connections Manager if omitted) |
+| `:QaeroActions` | Open Qaero Commands for the focused pane |
+| `:QaeroConnect [target]` | Connect to a saved profile, `postgres://`, `sqlite://`, `./database.db`, `:memory:`, or a Databricks warehouse JDBC URL (opens Connections Manager if omitted) |
 | `:QaeroQuery [all]` | Execute the current statement (`:QaeroQuery`), visual selection (`:'<,'>QaeroQuery`), or full buffer (`:QaeroQuery all`) |
 | `:QaeroExplain[!]` | Show `EXPLAIN` plan (`!` runs confirmed `EXPLAIN ANALYZE`) |
 | `:QaeroCancel` | Cancel an active query or streaming export |
@@ -242,6 +243,17 @@ Qaero follows a minimal three-layer interaction model: **global Ex commands for 
 
 ---
 
+### Connect to Databricks SQL
+
+1. In Databricks, open your SQL warehouse’s **Connection details** and copy its JDBC URL.
+2. In Qaero, open `:QaeroConnect` → **New connection** and press `u` to import the URL. You can also select **Databricks SQL** as the driver and enter the server hostname and HTTP path by hand.
+3. Confirm the profile name and optional default catalog and schema. Press `t` to sign in with your browser and test, then `s` to save and connect. Pressing `s` directly tests before saving.
+4. Reopen the saved connection with `:QaeroConnect <name>`. By default, OAuth tokens stay in memory and are discarded when the engine exits.
+
+Turn on **Remember sign-in** before saving to reconnect after restarting Neovim. Qaero stores the refresh token in macOS Keychain, Linux Secret Service (`secret-tool`), or Windows Credential Manager. The profile stores the preference and connection settings. If the credential store is unavailable, Qaero uses browser sign-in and keeps the tokens in memory. To clear stored and in-memory credentials while keeping the profile, select **Forget Databricks sign-in** in `:QaeroActions` for that connection.
+
+Browser sign-in uses Databricks’ built-in OAuth client and works without the Databricks CLI. JDBC import copies the endpoint and namespace settings. Your Databricks identity needs permission to use the warehouse, and Unity Catalog permissions control catalog visibility and table access, including read-only access.
+
 ## Keyboard Shortcuts Reference
 
 ### Studio Navigation & Tabs
@@ -252,14 +264,15 @@ Qaero follows a minimal three-layer interaction model: **global Ex commands for 
 - `<leader>d<Tab>`: Switch to most recent SQL tab
 - `<leader>d<` / `<leader>d>`: Reorder active SQL tab left / right
 - `<leader>dR` / `<leader>dS` / `<leader>dL` / `<leader>dW`: Rename / Star / Cycle row limit / Close tab (confirms if modified)
-- `<leader>d:`: Open Contextual Action Palette from SQL editor (`?` stays untouched for normal Vim reverse search!)
+- `<leader>d:` opens Qaero Commands from the SQL editor. `?` runs Vim’s backward search by default. Set `ui.editor_question_palette = true` to use `?` for commands in Studio SQL tabs.
 - `z` / `Z` (non-editor panes): Maximize studio / Zoom focused pane
+- `Esc` backs out one view at a time. Forms and pickers return to the window that opened them. The startup Dashboard stays open until you press `q` or choose a connection or workspace.
 
 ### Connections Manager (`qaero-connections`)
 - `<CR>`: Connect / bind selected profile
 - `a` / `e` / `t` / `x` / `D`: Add / Edit / Test / Disconnect / Delete profile
 - `u` / `T`: Quick-connect URL / Explicitly trust project `.qaero.json`
-- `m` / `A` / `?` / `q`: Profile menu / Contextual Action Palette / Help / Close
+- `m` opens the profile menu, `A` or `?` opens Qaero Commands, and `Esc` returns to the previous view. Press `/` in the Connection Dashboard to search all profiles.
 
 ### Database Explorer (`qaero-explorer`)
 - `1` / `2` / `3` (or `H` / `L`): Switch `Catalog` / `History` / `Saved`
@@ -271,12 +284,13 @@ Qaero follows a minimal three-layer interaction model: **global Ex commands for 
 - `y` / `Y`: Copy qualified identifier / Copy `SELECT` query
 - `a` / `e` / `d` / `t` / `c` / `x`: Add / Edit / Delete / Test / Connect / Disconnect
 - `R`: Invalidate cache and refresh node
-- `A` / `m` / `?`: Contextual Action Palette / Context menu / Dynamic Help
+- `A` or `?` opens Qaero Commands. `m` opens the selected object’s context menu.
 
 ### Result Grid (`qaero-results`)
 - `1` / `2` / `3` / `4`: Switch `Data` / `Explain` / `Messages` / `Runs`
 - `<Tab>` / `<S-Tab>` / `H` / `L` / `0` / `$` / `gc`: Logical cell & column navigation / Jump to column
-- `<Space>` / `x` / `V` / `C` / `<Esc>`: Rectangular range / cell / row / column selection / clear selection
+- `<Space>` / `x` / `V` / `C`: Rectangular range / cell / row / column selection
+- `Esc` clears the selection first, returns from a pinned snapshot, or focuses the SQL editor.
 - `<CR>` / `v`: Open & focus Multi-Mode Record Inspector (`Record` | `JSON` | `SQL`)
 - `y` / `yy` / `yr` / `yc`: Copy Menu (exact values in all formats) / cell / row TSV / column
 - `f` / `F` / `s`: Local SQL predicate filter (`tier = pro AND total > 200`) / Clear filter / Sort column
@@ -284,14 +298,14 @@ Qaero follows a minimal three-layer interaction model: **global Ex commands for 
 - `S`: Column quick statistics (`count`, `nulls`, `distinct`, `min`, `max`, `sum`, `avg`)
 - `p` / `P`: Pin result snapshot / Manage or compare pinned snapshots
 - `n` / `[` / `]` / `t` / `e`: Next batch / Multi-statement result sets / Toggle types row / Export
-- `a` / `?`: Contextual Action Palette / Dynamic Help
+- `a` or `?` opens Qaero Commands.
 
 ### Record Inspector (`qaero-drawer`)
 - `1` / `2` / `3` / `<Tab>`: Switch `Record` / `JSON` / `SQL` mode
 - `h` / `l` (or `[` / `]`): Previous / Next record (synced with Results grid)
 - `y` / `Y`: Copy exact field value / Copy full lossless record as JSON
 - `/` / `<BS>`: Search fields / Clear search
-- `gf` / `<CR>` / `<C-o>`: Follow foreign key relationship / Navigate back
+- `gf` or `<CR>` follows a foreign key. `Esc` or `<C-o>` returns to the previous record. At the first record, `Esc` returns to Results.
 - `a` / `m` / `?` / `q`: Actions / Help / Close & restore exact grid cell focus
 
 ---
@@ -306,7 +320,7 @@ qaero.close()                         -- hide/minimize SQL Studio
 qaero.toggle()                        -- toggle Studio (or Dashboard on cold start)
 qaero.dashboard()                     -- open Connection Dashboard
 
-qaero.actions.open()                  -- open searchable Contextual Action Palette
+qaero.actions.open()                  -- open Qaero Commands
 qaero.actions.execute("results.pin")  -- execute an action by ID (validates availability)
 qaero.actions.register({ ... })       -- register custom contextual actions
 
@@ -340,7 +354,8 @@ All integrations are strictly optional and never required at startup:
   }
   ```
 - **`nvim-cmp`**: Call `require("qaero.integrations.cmp").register()` and add `{ name = "qaero" }` to your sources.
-- **Pickers**: `ui.picker = "auto"` automatically uses `Snacks.nvim`, `Telescope.nvim`, or `fzf-lua` when loaded, or falls back to the built-in native picker. Set `ui.picker = "native"` to always use the built-in picker.
+- **SQL completion**: In a SQL buffer bound to a connection, both sources suggest names after `FROM`, `JOIN`, or a dot. Try `public.` in PostgreSQL or `main.` in SQLite for tables and views. PostgreSQL also suggests the connected database as a qualifier. SQLite suggests attached database names visible to the connection. Databricks suggests catalogs, schemas, and tables using the `catalog.schema.table` hierarchy. Typing an alias such as `t.` suggests its columns.
+- **Pickers**: `ui.picker = "auto"` automatically uses `Snacks.nvim`, `Telescope.nvim`, or `fzf-lua` when loaded, or falls back to the built-in native picker. Set `ui.picker = "native"` to use the built-in picker for all lists. Qaero Commands uses the native picker for its category controls and live descriptions.
 - **`which-key.nvim`**: Automatically registers `<leader>d` group metadata when `ui.keymaps = true` and `which-key` is loaded.
 - **Formatters & AI assistants**: SQL tabs use native `filetype = "sql"`, so Treesitter, `conform.nvim`, SQL LSPs, and GitHub Copilot work naturally.
 

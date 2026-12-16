@@ -16,6 +16,7 @@ local M = {}
 
 local HEADER_BORDER = { "╭", "─", "╮", "│", "", "", "", "│" }
 local BODY_STICKY_BORDER = { "", "", "", "│", "╯", "─", "╰", "│" }
+local ASCII_FRAME = { "+", "-", "+", "|", "+", "-", "+", "|" }
 
 local ns_header = vim.api.nvim_create_namespace("qaero_ws_header")
 local ns_status = vim.api.nvim_create_namespace("qaero_ws_statusbar")
@@ -76,6 +77,7 @@ local ALL_WIN_KEYS = {
   "sidebar",
   "statusbar",
   "header",
+  "frame",
   "backdrop",
 }
 
@@ -90,7 +92,8 @@ local FOCUSABLE_PANES = { "sidebar", "editor", "results_body", "drawer", "compar
 function M.compute_geometry(screen_cols, screen_lines, opts)
   opts = opts or {}
   local cols = math.max(60, screen_cols or vim.o.columns)
-  local lines = math.max(18, (screen_lines or vim.o.lines) - 2)
+  local available_lines = (screen_lines or vim.o.lines) - 2
+  local lines = math.max(18, available_lines)
 
   local is_max = opts.mode == "maximized"
   local ow, oh, ox, oy
@@ -375,6 +378,30 @@ function M.compute_geometry(screen_cols, screen_lines, opts)
   }
 
   place_results(right_x, inner_y + ed_outer_h, right_w, res_outer_h)
+  if layout_name == "studio" and border == "rounded" then
+    -- The frame uses the surrounding margin so the panes keep their full size.
+    if not is_max and ox > 0 and oy > 0 and ox + ow < cols and oy + oh < available_lines then
+      geom.frame = {
+        row = oy - 1,
+        col = ox - 1,
+        width = ow,
+        height = oh,
+        border = opts.ascii and ASCII_FRAME or border,
+      }
+    end
+    local vertical = opts.ascii and "|" or "│"
+    local horizontal = opts.ascii and "-" or "─"
+    if geom.sidebar then
+      geom.sidebar.border = { " ", " ", " ", vertical, " ", " ", " ", " " }
+    end
+    geom.editor.border = { " ", " ", " ", " ", " ", horizontal, " ", " " }
+    if geom.results_header then
+      geom.results_header.border = { " ", " ", " ", " ", "", "", "", " " }
+      geom.results_body.border = { "", "", "", " ", " ", " ", " ", " " }
+    else
+      geom.results_body.border = { " ", " ", " ", " ", " ", " ", " ", " " }
+    end
+  end
   return geom
 end
 
@@ -620,11 +647,13 @@ function M.update_header()
       or (cfg and cfg.path and cfg.path ~= "" and "sqlite")
       or nil
     if drv and drv ~= "" then
-      local drv_lbl = (drv == "postgres" or drv == "postgresql") and "PostgreSQL" or (drv == "sqlite" and "SQLite" or drv)
+      local drv_lbl = (drv == "postgres" or drv == "postgresql") and "PostgreSQL" or (drv == "sqlite" and "SQLite" or (drv == "databricks" and "Databricks SQL" or drv))
       push_left(" / " .. drv_lbl, "QaeroHint")
     end
 
-    local db_name = (entry and entry.summary and entry.summary.database and entry.summary.database ~= "") and entry.summary.database
+    local db_name = (entry and entry.summary and entry.summary.catalog)
+      or (cfg and cfg.catalog and cfg.catalog ~= "" and cfg.catalog)
+      or (entry and entry.summary and entry.summary.database and entry.summary.database ~= "") and entry.summary.database
       or (cfg and cfg.database and cfg.database ~= "" and cfg.database)
       or (cfg and cfg.path and cfg.path ~= "" and ((cfg.path == ":memory:") and ":memory:" or vim.fn.fnamemodify(cfg.path, ":t")))
       or nil
@@ -634,6 +663,9 @@ function M.update_header()
 
     local schema = (cur_tab and cur_tab.buf and vim.api.nvim_buf_is_valid(cur_tab.buf) and vim.b[cur_tab.buf].qaero_schema)
       or (cur_tab and cur_tab.schema)
+      or (entry and entry.summary and entry.summary.schema)
+      or (cfg and cfg.schema)
+      or (drv == "sqlite" and "main" or nil)
     if schema and schema ~= "" then
       push_left(" / " .. schema, "QaeroTreeSchema")
     end
@@ -654,13 +686,15 @@ function M.update_header()
   if env:lower() == "production" then
     push_right(" [PROD] ", "QaeroConnectionProduction")
   elseif env:lower() == "staging" then
-    push_right(" staging ", "QaeroHint")
+    push_right(" STAGE ", "QaeroEnvStaging")
+  elseif env:lower() == "development" then
+    push_right(" DEV ", "QaeroEnvDev")
   end
   if ro then
     push_right(" [RO] ", "QaeroConnectionReadOnly")
   end
 
-  local exec_st = (st.status and st.status.execution_state) or "Ready"
+  local exec_st = not M.get_win("statusbar") and st.status and st.status.execution_state
   if exec_st == "Running…" or exec_st == "Streaming…" or exec_st == "Connecting…" then
     push_right(" " .. exec_st .. " ", "QaeroStatusRunning")
   elseif exec_st == "Failed" then
@@ -749,6 +783,8 @@ function M.update_statusbar()
 
   -- Execution status + metrics (quiet when idle; omit redundant "Ready" / "Scope:" filler)
   local exec_st = s.execution_state or "Ready"
+  local pinned = s.pinned_label and s.pinned_label ~= ""
+  if pinned then add("Snapshot " .. s.pinned_label, "QaeroStatusWarning") end
   if exec_st == "Running…" or exec_st == "Streaming…" or exec_st == "Connecting…" then
     local frames = icons.spinner_frames()
     local fidx = (math.floor(vim.uv.hrtime() / 1e8) % #frames) + 1
@@ -758,13 +794,14 @@ function M.update_statusbar()
   elseif exec_st == "Canceled" or exec_st == "Canceling…" then
     add(icons.get("canceled") .. " " .. exec_st, "QaeroStatusWarning")
   elseif s.fetched_rows ~= nil then
+    local check = pinned and "" or (icons.get("ok") .. " ")
     local row_txt
     if s.displayed_rows ~= nil and s.displayed_rows ~= s.fetched_rows then
-      row_txt = string.format("%s %d/%d rows", icons.get("ok"), s.displayed_rows, s.fetched_rows)
+      row_txt = string.format("%s%d/%d rows", check, s.displayed_rows, s.fetched_rows)
     else
-      row_txt = string.format("%s %d rows", icons.get("ok"), s.fetched_rows)
+      row_txt = string.format("%s%d rows", check, s.fetched_rows)
     end
-    add(row_txt, "QaeroStatusSuccess")
+    add(row_txt, pinned and "QaeroHint" or "QaeroStatusSuccess")
   elseif s.affected_rows ~= nil then
     add(string.format("%s %d affected", icons.get("ok"), s.affected_rows), "QaeroStatusSuccess")
   end
@@ -776,9 +813,6 @@ function M.update_statusbar()
     add("TRUNCATED", "QaeroStatusWarning")
   elseif s.has_more then
     add("n:more", "QaeroAccent")
-  end
-  if s.pinned_label and s.pinned_label ~= "" then
-    add(icons.get("pin") .. " " .. s.pinned_label, "QaeroAccent")
   end
   if s.filter_text and s.filter_text ~= "" then
     local tag = ui_comp.truncate_display(s.filter_text, 22)
@@ -797,26 +831,26 @@ function M.update_statusbar()
   if s.selection_desc and s.selection_desc ~= "" then
     add(s.selection_desc, "QaeroKeycap")
   end
-  if #left_chunks == 1 then
+  if st.active_pane == "editor" or st.active_pane == "results" or #left_chunks == 1 then
     local tabs_mod = package.loaded["qaero.editor.tabs"]
     local cur_tab = tabs_mod and tabs_mod.current() or nil
     local lim = cur_tab and cur_tab.limit or (config.options.results and config.options.results.max_rows) or 1000
-    add(string.format("limit %d", lim), "QaeroMuted")
+    add(string.format("Limit %d", lim), "QaeroHint")
   end
 
   local right_str
   if st.active_pane == "editor" then
-    right_str = " <leader>dq Run · <M-h/l> Tabs · ? Help "
+    right_str = config.options.ui.editor_question_palette and " ? Commands " or " <leader>d: Commands "
   elseif st.active_pane == "sidebar" then
-    right_str = " <CR> Open · / Filter · </> Width · ? Help "
+    right_str = " Enter Open · ? Commands "
   elseif st.active_pane == "results" then
-    right_str = " <CR> Inspect · f Filter · y Copy · ? Help "
+    right_str = " Enter Inspect · ? Commands "
   elseif st.active_pane == "drawer" then
-    right_str = " h/l Row · y Copy · ? Help · q Close "
+    right_str = " y Copy · ? Commands "
   elseif st.active_pane == "compare_a" or st.active_pane == "compare_b" then
     right_str = " <C-h/l> Switch · P Pins · q Exit "
   else
-    right_str = " ? Help · <M-d> Hide "
+    right_str = " ? Commands "
   end
 
   local left_parts = {}
@@ -874,8 +908,10 @@ local function update_focus_highlights()
   for pane, focused in pairs(map) do
     local w = M.get_win(pane)
     if w then
-      local cursorline_hl = (pane == "results_body") and "QaeroGridCursorRow" or nil
-      vim.wo[w].winhighlight = theme.winhighlight(focused, { cursorline = cursorline_hl })
+      local cursorline_hl = pane == "results_body" and "QaeroGridCursorRow" or pane == "sidebar" and "QaeroTreeSelected" or nil
+      local shared = active ~= nil and core_state.get().layout == "studio" and not core_state.get().zoomed_pane
+        and theme.border_style() == "rounded" and pane ~= "drawer" and pane ~= "compare_a" and pane ~= "compare_b"
+      vim.wo[w].winhighlight = theme.winhighlight(focused, { cursorline = cursorline_hl, quiet = shared })
     end
   end
   for _, bar in ipairs({ "header", "statusbar" }) do
@@ -900,7 +936,7 @@ local function open_or_update_win(pane, spec, win_opts)
     height = spec.height,
     border = spec.border or theme.border_style(),
     style = "minimal",
-    zindex = 52,
+    zindex = 53,
   }, win_opts or {})
 
   local w = M.get_win(pane)
@@ -1173,7 +1209,7 @@ function M.relayout()
   local st = core_state.get()
   if st.presentation == "docked" then
     -- Close any lingering floating windows when switching to docked
-    if ui.wins.backdrop or ui.wins.header or ui.wins.statusbar or ui.wins.results_header then
+    if ui.wins.backdrop or ui.wins.frame or ui.wins.header or ui.wins.statusbar or ui.wins.results_header then
       close_all_floating_wins()
     end
     layout_docked()
@@ -1209,10 +1245,16 @@ function M.relayout()
     width_ratio = studio_cfg.width or 0.90,
     height_ratio = studio_cfg.height or 0.88,
     border = theme.border_style(),
+    ascii = icons.is_ascii(),
   })
 
-  open_or_update_win("header", geom.header, { focusable = false, border = "none", zindex = 53 })
-  open_or_update_win("statusbar", geom.statusbar, { focusable = false, border = "none", zindex = 53 })
+  local frame = open_or_update_win("frame", geom.frame, { focusable = false, zindex = 52 })
+  if frame then
+    vim.wo[frame].winhighlight = "Normal:QaeroNormal,NormalFloat:QaeroNormal,FloatBorder:QaeroStudioFrame"
+    vim.wo[frame].winbar = ""
+  end
+  open_or_update_win("header", geom.header, { focusable = false, border = "none", zindex = 54 })
+  open_or_update_win("statusbar", geom.statusbar, { focusable = false, border = "none", zindex = 54 })
 
   open_or_update_win("sidebar", geom.sidebar, {
     title = ui.chrome.sidebar.title,
@@ -1406,6 +1448,7 @@ function M.bind_studio_nav(buf, opts)
   map("<C-b>", function() M.toggle_sidebar() end, "Qaero: Toggle explorer")
 
   if not opts.is_editor then
+    map("?", function() require("qaero.core.actions").open_palette() end, "Qaero: Open commands")
     map("z", function() M.toggle_maximize() end, "Qaero: Maximize/restore studio")
     map("Z", function() M.toggle_zoom_pane() end, "Qaero: Zoom active pane")
   end

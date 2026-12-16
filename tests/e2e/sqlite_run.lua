@@ -189,6 +189,18 @@ test("SQLite metadata lists tables, views, triggers and returns verbatim DDL", f
 
   local _, ft_res = rpc.request_sync("metadata.find_tables", { connection_id = cid, pattern = "book" }, 5000)
   assert_eq(#(ft_res.tables or {}), 2, "FindTables matches books + top_books")
+
+  local buf = editor.open_scratch({ profile = "sq_dev", title = "Completion" })
+  local line = "SELECT * FROM main."
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+  local items
+  require("qaero.integrations.cmp").complete(buf, 0, line, #line, function(result) items = result end)
+  wait_for(function() return items ~= nil end, 5000, "schema completion arrived")
+  local suggestions = {}
+  for _, item in ipairs(items) do
+    suggestions[item.label] = item.textEdit.newText
+  end
+  assert_eq(suggestions, { books = '"books"', top_books = '"top_books"' }, "completion includes SQLite tables and views")
 end)
 
 -- 4. Read-only SQLite enforces SQLITE_READONLY and records zero history
@@ -313,7 +325,9 @@ test("SQLite FK metadata, Inspector PK SQL & Compare layout work end-to-end", fu
   assert_true(saw_fk, "reviews.book_id exposed as foreign_key -> books.id")
 
   -- Browse reviews via Explorer provenance so Inspector builds exact PK SQL
-  workspace.open()
+  vim.o.columns = 132
+  vim.o.lines = 36
+  workspace.open({ layout = "studio" })
   local browse_done = false
   editor.execute_sql('SELECT "id", "book_id", "body" FROM "reviews" ORDER BY "id" LIMIT 10;', {
     buf = buf,
@@ -342,14 +356,45 @@ test("SQLite FK metadata, Inspector PK SQL & Compare layout work end-to-end", fu
   local sql_txt = table.concat(vim.api.nvim_buf_get_lines(drawer._get_state_for_test().buf, 0, -1, false), "\n")
   assert_true(sql_txt:find('WHERE "id" = 10;', 1, true) ~= nil, "Inspector generates exact PK WHERE clause: " .. sql_txt)
 
+  drawer.set_mode("record")
+  local dwin = layout.get_win("drawer")
+  vim.api.nvim_set_current_win(dwin)
+  for line, field in pairs(drawer._get_state_for_test().line_values) do
+    if field.col_name == "book_id" then
+      vim.api.nvim_win_set_cursor(dwin, { line, 0 })
+      break
+    end
+  end
+  local field_cursor = vim.api.nvim_win_get_cursor(dwin)
+  drawer.follow_fk()
+  wait_for(function()
+    return drawer._get_state_for_test().source_object.name == "books"
+  end, 5000, "inspector followed foreign key")
+  local function escape()
+    vim.api.nvim_feedkeys(vim.api.nvim_replace_termcodes("<Esc>", true, false, true), "mx", false)
+  end
+  escape()
+  assert_eq(drawer._get_state_for_test().source_object.name, "reviews", "Escape returns to the previous inspected record")
+  assert_eq(vim.api.nvim_win_get_cursor(dwin), field_cursor, "Escape restores the original field")
+  escape()
+  assert_eq(vim.api.nvim_get_current_win(), layout.get_win("results_body"), "Escape returns to Results")
+  results.toggle_selection("row")
+  escape()
+  assert_eq(vim.api.nvim_get_current_win(), layout.get_win("results_body"), "Escape clears selection before leaving Results")
+  escape()
+  assert_eq(vim.api.nvim_get_current_win(), layout.get_win("editor"), "Escape from Results returns to the editor")
+
   -- Pin & Compare layout
   local p1 = results.pin_current("Reviews A")
   local p2 = results.pin_current("Reviews B")
+  workspace.set_layout("side_by_side")
   results.open_compare(p1.id, p2.id)
   assert_eq(layout.get_state().layout, "compare", "switched to compare layout")
   assert_true(layout.get_win("compare_a") ~= nil and layout.get_win("compare_b") ~= nil, "both compare panes visible")
 
-  workspace.set_layout("studio")
+  vim.api.nvim_set_current_win(layout.get_win("compare_a"))
+  escape()
+  assert_eq(layout.get_state().layout, "side_by_side", "Escape returns to the previous workspace layout")
   workspace.hide()
 end)
 

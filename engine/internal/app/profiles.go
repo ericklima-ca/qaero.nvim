@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
+	"qaero.nvim/engine/internal/drivers/databricks"
 	"qaero.nvim/engine/internal/profiles"
 	"qaero.nvim/engine/internal/rpc"
 )
@@ -68,7 +70,7 @@ type profileSaveParams struct {
 	SecretURL      string           `json:"secret_url,omitempty"`
 }
 
-func (a *App) handleProfileSave(_ context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleProfileSave(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p profileSaveParams
 	if err := rpc.DecodeParams(raw, &p); err != nil {
 		return nil, err
@@ -76,6 +78,8 @@ func (a *App) handleProfileSave(_ context.Context, raw json.RawMessage) (any, er
 	if strings.TrimSpace(p.Profile.Name) == "" {
 		return nil, rpc.NewError(rpc.CodeInvalidProfile, "profile.name is required")
 	}
+	a.profileMu.Lock()
+	defer a.profileMu.Unlock()
 	if p.SecretPassword != "" {
 		a.redactor.Register(p.SecretPassword)
 	}
@@ -112,35 +116,50 @@ func (a *App) handleProfileSave(_ context.Context, raw json.RawMessage) (any, er
 	}
 
 	sanitized := profiles.SanitizeProfileForStorage(p.Profile)
-	switch scope {
-	case "user":
-		if err := st.SaveUser(sanitized); err != nil {
-			return nil, rpc.NewError(rpc.CodeInvalidProfile, err.Error())
-		}
-		sanitized.Source = "user"
-		return map[string]any{
-			"saved":   true,
-			"scope":   "user",
-			"profile": sanitized,
-			"path":    st.UserStorePath(),
-		}, nil
-	case "project":
+	sanitized.Source = scope
+	path := st.UserStorePath()
+	var newAccount string
+	if scope == "project" {
 		if strings.TrimSpace(p.ProjectDir) == "" {
 			return nil, rpc.NewError(rpc.CodeInvalidParams, "project_dir is required for scope=project")
 		}
-		if err := st.SaveProject(p.ProjectDir, sanitized); err != nil {
+		sanitized.BaseDir, err = filepath.Abs(p.ProjectDir)
+		if err != nil {
+			return nil, rpc.NewError(rpc.CodeInvalidParams, err.Error())
+		}
+		path = filepath.Join(sanitized.BaseDir, profiles.ProjectConfigFilename)
+	}
+	if sanitized.Driver == "databricks" && sanitized.RememberSignIn {
+		newAccount, err = databricks.OAuthAccount(sanitized)
+		if err != nil {
 			return nil, rpc.NewError(rpc.CodeInvalidProfile, err.Error())
 		}
-		sanitized.Source = "project"
-		sanitized.BaseDir = p.ProjectDir
-		return map[string]any{
-			"saved":   true,
-			"scope":   "project",
-			"profile": sanitized,
-		}, nil
+	}
+	previous, err := storedProfileForSignIn(st, scope, sanitized.BaseDir, sanitized.Name, true)
+	if err != nil {
+		return nil, rpc.NewError(rpc.CodeInvalidProfile, err.Error())
+	}
+	if err := a.clearReplacedSignIn(ctx, previous, sanitized); err != nil {
+		return nil, mapDriverError(err)
+	}
+	switch scope {
+	case "user":
+		err = st.SaveUser(sanitized)
+	case "project":
+		err = st.SaveProject(sanitized.BaseDir, sanitized)
 	default:
 		return nil, rpc.NewError(rpc.CodeInvalidParams, fmt.Sprintf("unsupported profile scope %q", p.Scope))
 	}
+	if err != nil {
+		return nil, rpc.NewError(rpc.CodeInvalidProfile, err.Error())
+	}
+	oldAccount, _ := databricks.OAuthAccount(previous)
+	if newAccount != "" && (!previous.RememberSignIn || oldAccount != newAccount) {
+		if err := a.databricks.RememberSignIn(ctx, sanitized, a.keychain, a.connectionWarning); err != nil {
+			a.connectionWarning("Databricks profile saved. Could not remember sign-in in the OS credential store.")
+		}
+	}
+	return map[string]any{"saved": true, "scope": scope, "profile": sanitized, "path": path}, nil
 }
 
 type profileDeleteParams struct {
@@ -151,7 +170,7 @@ type profileDeleteParams struct {
 	KeychainAccount string `json:"keychain_account,omitempty"`
 }
 
-func (a *App) handleProfileDelete(_ context.Context, raw json.RawMessage) (any, error) {
+func (a *App) handleProfileDelete(ctx context.Context, raw json.RawMessage) (any, error) {
 	var p profileDeleteParams
 	if err := rpc.DecodeParams(raw, &p); err != nil {
 		return nil, err
@@ -159,6 +178,8 @@ func (a *App) handleProfileDelete(_ context.Context, raw json.RawMessage) (any, 
 	if strings.TrimSpace(p.Name) == "" {
 		return nil, rpc.NewError(rpc.CodeInvalidParams, "name is required")
 	}
+	a.profileMu.Lock()
+	defer a.profileMu.Unlock()
 	st, err := a.getStore()
 	if err != nil {
 		return nil, err
@@ -167,6 +188,14 @@ func (a *App) handleProfileDelete(_ context.Context, raw json.RawMessage) (any, 
 	scope := strings.ToLower(strings.TrimSpace(p.Scope))
 	if scope == "" {
 		scope = "user"
+	}
+
+	previous, err := storedProfileForSignIn(st, scope, p.ProjectDir, p.Name, false)
+	if err != nil {
+		return nil, rpc.NewError(rpc.CodeInternalError, err.Error())
+	}
+	if err := a.clearReplacedSignIn(ctx, previous, profiles.Profile{}); err != nil {
+		return nil, mapDriverError(err)
 	}
 
 	var deleted bool

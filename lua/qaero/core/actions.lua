@@ -5,6 +5,7 @@
 local config = require("qaero.config")
 local core_state = require("qaero.core.state")
 local picker = require("qaero.ui.picker")
+local icons = require("qaero.ui.icons")
 local ui_comp = require("qaero.ui.components")
 
 local M = {}
@@ -247,9 +248,9 @@ local function resolve_keymap(def, active_pane, ctx, buf_keymaps)
     end
   end
 
-  -- 2. Global opt-in / user-defined mapping (never fabricates unmapped defaults)
+  -- 2. Live buffer-local and global mappings to the action's command.
   if def.keymap_opt or def.cmd_hint then
-    local eff = config.get_effective_keymap(def.keymap_opt or "", def.cmd_hint)
+    local eff = config.get_effective_keymap(def.keymap_opt or "", def.cmd_hint, buf_keymaps)
     if eff and eff ~= "" then
       return eff
     end
@@ -460,6 +461,18 @@ local function ensure_builtin_actions()
     end,
   })
   reg({
+    id = "workspace.restore",
+    title = "Restore workspace",
+    description = "Resume the current SQL tabs and workspace layout from the dashboard.",
+    category = "Workspace",
+    panes = { "dashboard" },
+    pane_keymaps = { dashboard = "w" },
+    execute = function()
+      require("qaero.connections.dashboard").close()
+      require("qaero.ui.workspace").open({ skip_dashboard = true, focus = "editor" })
+    end,
+  })
+  reg({
     id = "workspace.dashboard",
     title = "Open Connection Dashboard",
     description = "Quick-access recent & favorite connections",
@@ -510,6 +523,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.layout_studio",
     title = "Layout: Studio (3-pane)",
+    description = "Show the Explorer beside the SQL editor and results.",
     category = "Layout",
     panes = { "global" },
     execute = function() require("qaero.ui.workspace").set_layout("studio") end,
@@ -517,6 +531,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.layout_editor",
     title = "Layout: Editor Focus",
+    description = "Expand the editor and keep a compact results area.",
     category = "Layout",
     panes = { "global", "editor" },
     execute = function() require("qaero.ui.workspace").set_layout("editor") end,
@@ -524,6 +539,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.layout_data",
     title = "Layout: Data Focus",
+    description = "Give the results grid more room and keep the editor visible.",
     category = "Layout",
     panes = { "global", "results" },
     execute = function() require("qaero.ui.workspace").set_layout("data") end,
@@ -531,6 +547,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.layout_side_by_side",
     title = "Layout: Side-by-Side",
+    description = "Place SQL and results alongside each other on wide terminals.",
     category = "Layout",
     panes = { "global", "editor", "results" },
     execute = function() require("qaero.ui.workspace").set_layout("side_by_side") end,
@@ -538,6 +555,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.layout_compare",
     title = "Layout: Compare Pinned Results",
+    description = "Choose two pinned result snapshots to view side by side.",
     category = "Layout",
     panes = { "global", "results" },
     available = function(ctx)
@@ -560,6 +578,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.toggle_explorer",
     title = "Toggle Database Explorer",
+    description = "Hide or reveal the sidebar without closing the current SQL tab.",
     category = "Workspace",
     panes = { "global", "editor", "explorer", "results", "inspector" },
     pane_keymaps = {
@@ -576,6 +595,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.toggle_maximize",
     title = "Maximize / Restore Floating Studio",
+    description = "Switch between the centered float and the full terminal area.",
     category = "Workspace",
     panes = { "explorer", "results", "inspector", "global" },
     pane_keymaps = {
@@ -590,6 +610,7 @@ local function ensure_builtin_actions()
   reg({
     id = "workspace.toggle_zoom",
     title = "Zoom / Unzoom active pane",
+    description = "Give the focused pane the full workspace temporarily.",
     category = "Workspace",
     panes = { "explorer", "results", "inspector", "global" },
     pane_keymaps = {
@@ -639,6 +660,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.next",
     title = "Next query tab",
+    description = "Switch to the next SQL buffer in tab order.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<M-l>" },
@@ -650,6 +672,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.prev",
     title = "Previous query tab",
+    description = "Switch to the previous SQL buffer in tab order.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<M-h>" },
@@ -661,6 +684,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.recent",
     title = "Switch to recent query tab",
+    description = "Return to the last active SQL tab.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>d<Tab>" },
@@ -672,6 +696,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.move_left",
     title = "Move query tab left",
+    description = "Move the current tab earlier in the editor tab strip.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>d<" },
@@ -683,6 +708,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.move_right",
     title = "Move query tab right",
+    description = "Move the current tab later in the editor tab strip.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>d>" },
@@ -694,6 +720,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.rename",
     title = "Rename query tab",
+    description = "Set the tab label used in the workspace.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>dR" },
@@ -705,6 +732,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.cycle_limit",
     title = "Cycle tab display row limit (100 / 1000 / 10000)",
+    description = "Choose how many rows Qaero displays when this tab runs a query.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>dL" },
@@ -716,6 +744,7 @@ local function ensure_builtin_actions()
   reg({
     id = "tab.close",
     title = "Close query tab",
+    description = "Close the active tab and confirm if it has unsaved changes.",
     category = "Tabs",
     panes = { "editor" },
     pane_keymaps = { editor = "<leader>dW" },
@@ -775,6 +804,7 @@ local function ensure_builtin_actions()
   reg({
     id = "connection.edit",
     title = "Edit connection profile",
+    description = "Open the connection editor for the selected profile.",
     category = "Connections",
     panes = { "dashboard", "connections", "explorer", "global" },
     pane_keymaps = {
@@ -816,6 +846,7 @@ local function ensure_builtin_actions()
   reg({
     id = "connection.test",
     title = "Test connection & TLS",
+    description = "Open a temporary connection and report latency or an error.",
     category = "Connections",
     panes = { "dashboard", "connections", "explorer" },
     pane_keymaps = {
@@ -831,8 +862,27 @@ local function ensure_builtin_actions()
     end,
   })
   reg({
+    id = "connection.forget_signin",
+    title = "Forget Databricks sign-in",
+    description = "Disconnect and clear saved OAuth credentials for the selected Databricks profile.",
+    category = "Connections",
+    panes = { "dashboard", "connections", "explorer", "editor", "global" },
+    available = function(ctx)
+      local conns = require("qaero.connections")
+      local profile = ctx.profile and conns.get_profile_config(ctx.profile)
+      if profile and profile.driver == "databricks" then
+        return true
+      end
+      return false, "Select a Databricks connection"
+    end,
+    execute = function(ctx)
+      require("qaero.connections").forget_signin(ctx.profile)
+    end,
+  })
+  reg({
     id = "connection.disconnect",
     title = "Disconnect active profile",
+    description = "Close the selected profile’s engine session.",
     category = "Connections",
     panes = { "connections", "explorer", "global" },
     pane_keymaps = {
@@ -885,6 +935,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.browse",
     title = "Browse table records",
+    description = "Open a bounded preview with the selected table or view as its source.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "o" },
@@ -901,11 +952,13 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.inspect",
     title = "Inspect object metadata & DDL",
+    description = "Read the selected object’s columns, properties, or definition.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "K" },
     available = function(ctx)
-      return explorer_node(ctx) ~= nil, "Select an object in Explorer"
+      local node = explorer_node(ctx)
+      return node ~= nil and not node.entry and node.kind ~= "filter", "Select a catalog object in Explorer"
     end,
     execute = function(ctx)
       require("qaero.explorer").inspect_cursor(explorer_node(ctx))
@@ -914,6 +967,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.copy_identifier",
     title = "Copy qualified identifier",
+    description = "Put the selected object’s qualified name in the clipboard.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "y" },
@@ -927,6 +981,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.generate_sql",
     title = "Generate SQL template (SELECT/INSERT/UPDATE/DELETE)",
+    description = "Open a draft SQL template for the selected object.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "g" },
@@ -940,6 +995,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.refresh",
     title = "Refresh explorer metadata",
+    description = "Clear cached object metadata and reload the selected branch.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "R" },
@@ -950,6 +1006,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.widen",
     title = "Widen explorer sidebar",
+    description = "Give the catalog more columns in the current workspace.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = ">" },
@@ -961,6 +1018,7 @@ local function ensure_builtin_actions()
   reg({
     id = "explorer.narrow",
     title = "Narrow explorer sidebar",
+    description = "Return columns from the catalog to the rest of the workspace.",
     category = "Explorer",
     panes = { "explorer" },
     pane_keymaps = { explorer = "<" },
@@ -1017,6 +1075,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.inspect",
     title = "Inspect record / cell",
+    description = "Open the record inspector for the selected result row.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "<CR>" },
@@ -1030,6 +1089,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.toggle_inspector",
     title = "Toggle Record Inspector drawer",
+    description = "Show or hide the record inspector beside the grid.",
     category = "Results",
     panes = { "results", "inspector" },
     pane_keymaps = { results = "v", inspector = "v" },
@@ -1040,6 +1100,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.filter",
     title = "Filter loaded rows (local SQL predicate or text)",
+    description = "Filter fetched rows with a SQL predicate or text search.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "f" },
@@ -1053,6 +1114,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.clear_filter",
     title = "Clear local filter",
+    description = "Restore all fetched rows to the grid.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "F" },
@@ -1066,6 +1128,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.sort",
     title = "Sort loaded rows by current column",
+    description = "Toggle the sort direction of the selected result column.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "s" },
@@ -1079,6 +1142,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.copy_menu",
     title = "Copy menu (cell / row / col / range / CSV / TSV / JSON / MD)",
+    description = "Choose which grid data and format to put in the clipboard.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "y" },
@@ -1092,6 +1156,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.columns_manage",
     title = "Manage columns (resize / hide / reorder / freeze / reset)",
+    description = "Adjust the width, order, visibility, and freeze state of columns.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "c" },
@@ -1105,6 +1170,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.column_stats",
     title = "Column quick statistics (min / max / avg / nulls / distinct)",
+    description = "Summarize values in the selected column using fetched rows.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "S" },
@@ -1132,6 +1198,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.view_pins",
     title = "Manage / View pinned result snapshots",
+    description = "Switch between saved result snapshots and the current result.",
     category = "Results",
     panes = { "results", "global" },
     pane_keymaps = { results = "P" },
@@ -1145,6 +1212,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.export",
     title = "Export results (CSV / TSV / JSON / Markdown)",
+    description = "Write the result to a file using the selected format.",
     category = "Results",
     panes = { "results", "global" },
     pane_keymaps = { results = "e" },
@@ -1160,6 +1228,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.fetch_next",
     title = "Fetch next batch of rows from server",
+    description = "Load another batch from the current query cursor.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "n" },
@@ -1173,6 +1242,7 @@ local function ensure_builtin_actions()
   reg({
     id = "results.jump_column",
     title = "Jump to column...",
+    description = "Select a column by name and move the grid cursor there.",
     category = "Results",
     panes = { "results" },
     pane_keymaps = { results = "gc" },
@@ -1188,6 +1258,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.mode_record",
     title = "Inspector: Record view",
+    description = "Show individual fields, types, and key relationships.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "1" },
@@ -1196,6 +1267,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.mode_json",
     title = "Inspector: Pretty JSON view",
+    description = "Pretty-print the selected record as JSON.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "2" },
@@ -1204,6 +1276,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.mode_sql",
     title = "Inspector: SQL reference view",
+    description = "Show SQL that refers to the selected record when its identity is known.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "3" },
@@ -1212,6 +1285,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.prev_record",
     title = "Inspector: Previous record",
+    description = "Inspect the row above the current record.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "h" },
@@ -1220,6 +1294,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.next_record",
     title = "Inspector: Next record",
+    description = "Inspect the row below the current record.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "l" },
@@ -1228,6 +1303,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.copy_field",
     title = "Inspector: Copy field value",
+    description = "Copy the underlying value of the field under the cursor.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "y" },
@@ -1236,6 +1312,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.copy_record",
     title = "Inspector: Copy full record (JSON)",
+    description = "Copy the current row as JSON.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "Y" },
@@ -1244,6 +1321,7 @@ local function ensure_builtin_actions()
   reg({
     id = "inspector.search_fields",
     title = "Inspector: Search fields",
+    description = "Filter the inspector by field name or value.",
     category = "Inspector",
     panes = { "inspector" },
     pane_keymaps = { inspector = "/" },
@@ -1252,8 +1330,35 @@ local function ensure_builtin_actions()
 
   -- ===== HISTORY & DIAGNOSTICS =====
   reg({
+    id = "history.open_entry",
+    title = "Open query in an editor tab",
+    description = "Load the full SQL from the selected History or Saved entry.",
+    category = "History",
+    panes = { "explorer" },
+    pane_keymaps = { explorer = "<CR>" },
+    available = function(ctx)
+      local node = explorer_node(ctx)
+      return node ~= nil and node.entry ~= nil, "Select a History or Saved entry"
+    end,
+    execute = function(ctx) require("qaero.explorer").open_history_entry(explorer_node(ctx)) end,
+  })
+  reg({
+    id = "history.preview_entry",
+    title = "Preview full SQL and execution details",
+    description = "Review the saved SQL, profile, elapsed time, and any error from the selected entry.",
+    category = "History",
+    panes = { "explorer" },
+    pane_keymaps = { explorer = "K" },
+    available = function(ctx)
+      local node = explorer_node(ctx)
+      return node ~= nil and node.entry ~= nil, "Select a History or Saved entry"
+    end,
+    execute = function(ctx) require("qaero.explorer").inspect_cursor(explorer_node(ctx)) end,
+  })
+  reg({
     id = "app.history",
     title = "Search query history",
+    description = "Find previously executed SQL and open it in a scratch tab.",
     category = "Workspace",
     panes = { "global", "editor", "dashboard" },
     pane_keymaps = { dashboard = "h" },
@@ -1263,6 +1368,7 @@ local function ensure_builtin_actions()
   reg({
     id = "app.health",
     title = "Run Qaero health diagnostics",
+    description = "Report engine, connection, and integration diagnostics.",
     category = "Workspace",
     panes = { "global", "dashboard" },
     pane_keymaps = { dashboard = "d" },
@@ -1271,17 +1377,19 @@ local function ensure_builtin_actions()
   })
   reg({
     id = "app.help",
-    title = "Show contextual shortcuts help",
-    category = "Workspace",
+    title = "Keyboard shortcuts",
+    category = "Help",
+    description = "Show commands with an active shortcut in this pane.",
     panes = { "explorer", "results", "inspector", "dashboard", "connections", "global" },
     pane_keymaps = {
+      editor = "?",
       explorer = "?",
       results = "?",
       inspector = "?",
       dashboard = "?",
       connections = "?",
     },
-    execute = function(ctx) M.show_help(ctx.pane, ctx) end,
+    execute = function(ctx) M.open_palette(ctx, { shortcuts = true }) end,
   })
 end
 
@@ -1341,6 +1449,7 @@ function M.list(ctx, opts)
           keymap = km,
           meta = avail and (km or "") or ("(unavailable: " .. (reason or "n/a") .. ")"),
           hl = def.hl,
+          icon = def.icon,
           available = avail,
           reason = reason,
           _prio = prio,
@@ -1390,16 +1499,36 @@ end
 ---Captures and preserves the originating window, buffer, cursor, tab, profile, and explorer node
 ---so invoking an action never targets the picker buffer or an unintended SQL tab.
 ---@param ctx table|nil
-function M.open_palette(ctx)
-  ensure_builtin_actions()
+function M.open_palette(ctx, opts)
   local full_ctx = M.build_context(ctx)
-  local items = M.list(full_ctx, { include_unavailable = false })
-  local pane_lbl = full_ctx.pane and (full_ctx.pane:sub(1, 1):upper() .. full_ctx.pane:sub(2)) or "Workspace"
-  picker.select(items, {
-    title = "Qaero Actions (" .. pane_lbl .. ")",
+  opts = opts or {}
+  local items = {}
+  for _, item in ipairs(M.list(full_ctx, { include_unavailable = true })) do
+    local show = opts.shortcuts and item.keymap and item.id ~= "app.help"
+      or not opts.shortcuts and (item.available or item._prio == 1)
+    if show then items[#items + 1] = item end
+  end
+
+  local pane = full_ctx.pane or "workspace"
+  local pane_categories = {
+    editor = "Query", explorer = "Explorer", inspector = "Inspector", results = "Results",
+    dashboard = "Connections", connections = "Connections", global = "Workspace",
+  }
+  if pane == "explorer" and full_ctx.node and full_ctx.node.entry then pane_categories.explorer = "History" end
+  local pane_label = pane:sub(1, 1):upper() .. pane:sub(2)
+  local heading = opts.shortcuts and "Keyboard Shortcuts" or "Qaero Commands"
+  return picker.select_native(items, {
+    rich = true,
+    filter_categories = true,
+    preferred_category = pane_categories[pane],
+    title = icons.get("actions") .. " " .. heading .. " · " .. pane_label,
+    placeholder = "Search commands...",
+    count_label = "commands",
+    confirm_label = "Execute",
     format_item = function(it) return it.title end,
     format_meta = function(it) return it.keymap or "" end,
-    format_category = function(it) return it.category or "" end,
+    format_icon = icons.for_action,
+    details = function(it) return it.description or it.category end,
   }, function(chosen)
     if chosen and chosen.id then
       if full_ctx.win and vim.api.nvim_win_is_valid(full_ctx.win) and vim.api.nvim_get_current_win() ~= full_ctx.win then
@@ -1410,102 +1539,10 @@ function M.open_palette(ctx)
   end)
 end
 
-local PANE_PALETTE_KEYS = {
-  explorer = "A",
-  connections = "A",
-  results = "a",
-  inspector = "a",
-  dashboard = "a",
-  editor = "<leader>d:",
-}
-
----Dynamically build and open Contextual Help (`?`) from the Action Registry for `pane`,
----displaying only effective shortcuts active in the current context.
----@param pane string|nil
----@param ctx table|nil
+---Open the same command palette from a contextual help key or the public Lua API.
 function M.show_help(pane, ctx)
-  ensure_builtin_actions()
-  local full_ctx = M.build_context(ctx)
-  local target_pane = pane or full_ctx.pane or "global"
-  local actions = M.list(full_ctx, { only_pane = target_pane, include_unavailable = true })
-  local buf_keymaps = (full_ctx.pane == target_pane) and collect_buf_keymaps(full_ctx.buf) or nil
-
-  -- Group by category preserving registration order
-  local by_cat = {}
-  local cat_order = {}
-  for _, act in ipairs(actions) do
-    if act.keymap and act.keymap ~= "" then
-      local cat = act.category or "Actions"
-      if not by_cat[cat] then
-        by_cat[cat] = {}
-        cat_order[#cat_order + 1] = cat
-      end
-      by_cat[cat][#by_cat[cat] + 1] = {
-        key = act.keymap,
-        label = act.title,
-        desc = act.available and act.description or ("(" .. (act.reason or "unavailable") .. ")"),
-        hl = act.available and act.hl or "QaeroMuted",
-        action = act.available and function() M.execute(act.id, full_ctx) end or nil,
-      }
-    end
-  end
-
-  local sections = {}
-  for _, cat in ipairs(cat_order) do
-    sections[#sections + 1] = { title = cat:upper(), items = by_cat[cat] }
-  end
-
-  -- Append pane-accurate workspace navigation section verified against active buffer mappings
-  local nav_items = {}
-  local is_studio_pane = target_pane == "explorer" or target_pane == "results" or target_pane == "inspector" or target_pane == "editor"
-  local function has_buf_key(lhs)
-    if not buf_keymaps then
-      return true
-    end
-    local norm = normalize_lhs_key(lhs)
-    return norm ~= nil and buf_keymaps[norm] ~= nil
-  end
-
-  if is_studio_pane and (not buf_keymaps or has_buf_key("<C-h>") or has_buf_key("<C-l>")) then
-    nav_items[#nav_items + 1] = { key = "<C-h/j/k/l>", label = "Move focus between Studio panes" }
-  end
-  if is_studio_pane and has_buf_key("<C-b>") then
-    nav_items[#nav_items + 1] = {
-      key = "<C-b>",
-      label = "Toggle Database Explorer",
-      action = function() require("qaero.ui.workspace").toggle_panel("explorer") end,
-    }
-  end
-
-  local pal_key = PANE_PALETTE_KEYS[target_pane]
-  if pal_key and has_buf_key(pal_key) then
-    nav_items[#nav_items + 1] = {
-      key = pal_key,
-      label = "Open searchable Contextual Action Palette",
-      action = function() M.open_palette(full_ctx) end,
-    }
-  else
-    local global_pal = config.get_effective_keymap("actions", "qaeroactions")
-    nav_items[#nav_items + 1] = {
-      key = global_pal or ":QaeroActions",
-      label = "Open searchable Contextual Action Palette",
-      action = function() M.open_palette(full_ctx) end,
-    }
-  end
-
-  if target_pane ~= "editor" and has_buf_key("q") then
-    nav_items[#nav_items + 1] = { key = "q", label = "Hide Studio or close active popup" }
-  end
-
-  if #nav_items > 0 then
-    sections[#sections + 1] = {
-      title = "WORKSPACE NAVIGATION",
-      items = nav_items,
-    }
-  end
-
-  local title_pane = target_pane:sub(1, 1):upper() .. target_pane:sub(2)
-  return require("qaero.ui.menu").show_help(title_pane .. " Help", sections)
+  local overrides = vim.tbl_extend("force", ctx or {}, pane and { pane = pane } or {})
+  return M.open_palette(overrides)
 end
 
 ---Reset registry (for unit tests).

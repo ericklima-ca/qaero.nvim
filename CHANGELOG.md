@@ -2,6 +2,26 @@
 
 All notable user-facing changes to `qaero.nvim` are documented in this file.
 
+## v0.4.0 — Databricks SQL, Schema Completion & Studio Navigation
+
+### Databricks SQL
+
+- Connect to SQL warehouses by pasting a JDBC URL or entering the host and HTTP path. Browser OAuth uses Databricks’ built-in client and works without the Databricks CLI.
+- Optionally remember sign-in across restarts through macOS Keychain, Linux Secret Service, or Windows Credential Manager. Use **Forget Databricks sign-in** to clear credentials while keeping the profile.
+- Browse Unity Catalog, run and cancel queries, and view text `EXPLAIN` plans. Warehouse and Unity Catalog grants control access.
+
+### SQL completion
+
+- `blink.cmp` and `nvim-cmp` suggest names from the SQL buffer’s bound connection. Complete PostgreSQL schemas, SQLite database names, or Databricks catalogs and schemas, then drill down to tables and views. Table aliases support column suggestions.
+
+### Studio and navigation
+
+- `?` in Qaero panels opens the same searchable **Qaero Commands** palette as `:QaeroActions`. The palette shows categories, command descriptions, available shortcuts, and reasons for unavailable actions. SQL editors can opt in with `ui.editor_question_palette = true`.
+- Search all saved connections from the Dashboard. `Esc` backs out of nested views and restores focus to the previous pane.
+- Refined the floating Studio frame, pane tabs, query history summaries, and result grid highlighting using the active Neovim theme.
+
+Building the engine from source requires Go `1.26.11` or newer.
+
 ## v0.3.0 — Streamlined 7-Command Surface & Unified Action Registry
 
 ### Breaking Changes

@@ -302,6 +302,11 @@ local function bind_tab_keymaps(buf, tab)
       actions.open_palette({ pane = "editor", buf = buf })
     end
   end, "Qaero: Open contextual actions palette")
+  if config.options.ui.editor_question_palette then
+    map("?", function()
+      require("qaero.core.actions").open_palette({ pane = "editor", buf = buf })
+    end, "Qaero: Open commands")
+  end
 end
 
 local function create_tab_buffer(tab, initial_lines)
@@ -367,7 +372,6 @@ function M.build_editor_chrome()
   local frame_idx = (math.floor(vim.uv.hrtime() / 1e8) % #spin_frames) + 1
   local ed_win = layout.get_win("editor")
   local max_w = (ed_win and vim.api.nvim_win_is_valid(ed_win)) and math.max(24, vim.api.nvim_win_get_width(ed_win) - 2) or 90
-  local sep_ch = icons.get("sep")
 
   -- Precompute each tab's rendered chunks and width so we can window gracefully on narrow terminals.
   local tab_entries = {}
@@ -386,9 +390,10 @@ function M.build_editor_chrome()
     end
 
     local is_mod = M.is_modified(tab)
-    local lock = (not M.allows_sql_persist(tab.profile)) and (" " .. icons.get("lock")) or ""
+    local profile = tab.profile and connections.get_profile_config(tab.profile)
+    local private = profile and profile.history == false and " session" or ""
     local title_txt = ui_comp.truncate_display(tab.title, math.max(10, math.floor(max_w * 0.45)))
-    local base_lbl = string.format(" %s%s%s", prefix, title_txt, lock)
+    local base_lbl = string.format(" %s%s%s", prefix, title_txt, private)
     local mod_str = is_mod and (" " .. icons.get("modified")) or ""
     local width = ui_comp.display_width(base_lbl) + ui_comp.display_width(mod_str) + 1
 
@@ -440,7 +445,7 @@ function M.build_editor_chrome()
     end
     chunks[#chunks + 1] = { " ", e.hl }
     if i < last_i then
-      chunks[#chunks + 1] = { sep_ch, "QaeroBorder" }
+      chunks[#chunks + 1] = { " ", "QaeroHint" }
     end
   end
   if last_i < #tab_entries then

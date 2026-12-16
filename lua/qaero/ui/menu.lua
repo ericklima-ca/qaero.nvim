@@ -32,6 +32,7 @@ function M.open(opts)
   opts = opts or {}
   local sections = opts.sections or {}
   local bind_hotkeys = opts.bind_hotkeys ~= false
+  local prev_win = vim.api.nvim_get_current_win()
 
   local buf = vim.api.nvim_create_buf(false, true)
   vim.bo[buf].buftype = "nofile"
@@ -49,6 +50,9 @@ function M.open(opts)
     if win and vim.api.nvim_win_is_valid(win) then
       vim.api.nvim_win_close(win, true)
       win = nil
+      if vim.api.nvim_win_is_valid(prev_win) then
+        vim.api.nvim_set_current_win(prev_win)
+      end
     end
   end
 
@@ -277,7 +281,7 @@ function M.open(opts)
     zindex = 65,
     title = " " .. (opts.title or "Qaero") .. " ",
     title_pos = "center",
-    footer = " " .. (opts.footer or "<CR> Run · / Filter · q Close") .. " ",
+    footer = " " .. (opts.footer or "<CR> Run · / Filter · Esc Back") .. " ",
     footer_pos = "center",
   }
 
@@ -327,7 +331,7 @@ function M.open(opts)
     end
   end, "Clear filter")
   map("q", close_win, "Close menu")
-  map("<Esc>", close_win, "Close menu")
+  map("<Esc>", close_win, "Back to previous view")
   map("<LeftMouse>", function()
     local m = vim.fn.getmousepos()
     if m and m.winid == win and m.line and row_items[m.line] then
@@ -355,7 +359,7 @@ function M.open_actions(title, items, subtitle)
     subtitle = subtitle,
     width = 58,
     bind_hotkeys = true,
-    footer = "<CR> Run · q Close",
+    footer = "<CR> Run · Esc Back",
     sections = {
       { title = "Actions", items = items },
     },
@@ -372,7 +376,7 @@ function M.show_help(title, sections, subtitle)
     subtitle = subtitle,
     width = 64,
     bind_hotkeys = true,
-    footer = "<CR> Run · / Filter · q Close",
+    footer = "<CR> Run · / Filter · Esc Back",
     sections = sections,
   })
 end

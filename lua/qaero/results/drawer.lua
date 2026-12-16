@@ -5,7 +5,7 @@
 --   - Field search (`/`), copy field (`y` / `yy`), copy full record (`Y`)
 --   - Real PK / FK metadata badges when table provenance is known (never guessed!)
 --   - Foreign-key relational drill-down (`gf` / `<CR>` on FK field) with back-navigation (`<C-o>`)
---   - Returns focus cleanly to originating Results grid and selected cell on close (`q` / `v` / `<Esc>`)
+--   - Esc steps back through inspected records, then returns to the Results grid.
 
 local icons = require("qaero.ui.icons")
 local layout = require("qaero.ui.layout")
@@ -32,6 +32,7 @@ local state = {
   on_step_record = nil, -- callback(delta) registered by results/init.lua
   on_close_return = nil, -- callback() to restore exact grid cell focus
   fk_stack = {}, -- back-navigation stack when following FK relationships
+  fk_request = nil,
 }
 
 ---Register callbacks so the Inspector stays cleanly decoupled from results/init.lua.
@@ -267,6 +268,7 @@ local function fetch_table_meta_if_needed(src)
   rpc.request("metadata.describe", {
     connection_id = src.connection_id,
     kind = src.kind or "table",
+    catalog = src.catalog,
     schema = src.schema,
     name = src.name,
   }, function(err, res)
@@ -300,8 +302,7 @@ local function build_chrome()
   end
   chunks[#chunks + 1] = { " ", "Normal" }
 
-  local footer = (#state.fk_stack > 0) and " <C-o> Back " or ""
-  return chunks, footer
+  return chunks, " Esc Back · q Close "
 end
 
 ---Follow a foreign key relationship on the cursor line (supports composite keys; never guesses!).
@@ -359,8 +360,7 @@ function M.follow_fk()
     or (quote_ident(fk.ref_schema ~= "" and fk.ref_schema or "public") .. "." .. quote_ident(fk.ref_table))
   local sql = string.format("SELECT * FROM %s WHERE %s LIMIT 10;", ref_target, table.concat(preds, " AND "))
 
-  -- Save current record snapshot on back-navigation stack
-  state.fk_stack[#state.fk_stack + 1] = {
+  local previous = {
     columns = state.columns,
     row = state.row,
     row_idx = state.row_idx,
@@ -368,7 +368,9 @@ function M.follow_fk()
     source_object = state.source_object,
     table_meta = state.table_meta,
     table_meta_key = state.table_meta_key,
+    cursor = vim.api.nvim_win_get_cursor(w),
   }
+  state.fk_request = previous
 
   rpc.request("query.start", {
     connection_id = src.connection_id,
@@ -378,18 +380,26 @@ function M.follow_fk()
     max_rows = 10,
     record_history = false,
   }, function(err, sres)
+    if state.fk_request ~= previous then
+      if sres and sres.query_id then
+        rpc.request("query.close", { query_id = sres.query_id }, function() end)
+      end
+      return
+    end
     if err or not sres or not sres.query_id then
-      table.remove(state.fk_stack)
+      state.fk_request = nil
       ui_comp.notify("FK lookup failed: " .. tostring(err and err.message or "error"), vim.log.levels.ERROR)
       return
     end
     rpc.request("query.next", { query_id = sres.query_id, batch_size = 10 }, function(nerr, nres)
       rpc.request("query.close", { query_id = sres.query_id }, function() end)
+      if state.fk_request ~= previous then return end
+      state.fk_request = nil
       if nerr or not nres or not nres.rows or #nres.rows == 0 then
-        table.remove(state.fk_stack)
         ui_comp.notify("No referenced record found in " .. fk.ref_table, vim.log.levels.INFO)
         return
       end
+      state.fk_stack[#state.fk_stack + 1] = previous
       local next_src = {
         profile = src.profile,
         connection_id = src.connection_id,
@@ -409,6 +419,10 @@ end
 
 ---Pop back to the previous record in the foreign-key navigation stack (`<C-o>`).
 function M.go_back()
+  if state.fk_request then
+    state.fk_request = nil
+    return true
+  end
   local prev = table.remove(state.fk_stack)
   if not prev then
     return
@@ -421,6 +435,11 @@ function M.go_back()
   state.table_meta = prev.table_meta
   state.table_meta_key = prev.table_meta_key
   M.render()
+  local w = layout.get_win("drawer")
+  if w and prev.cursor then
+    pcall(vim.api.nvim_win_set_cursor, w, prev.cursor)
+  end
+  return true
 end
 
 ---Copy the exact underlying value of the field under the Inspector cursor.
@@ -538,10 +557,12 @@ local function ensure_buf()
   end, "Open Inspector actions")
   map("?", function()
     require("qaero.core.actions").show_help("inspector")
-  end, "Show Inspector contextual help")
+  end, "Open commands")
   map("q", close_and_return, "Close Record Inspector")
   map("v", close_and_return, "Toggle Record Inspector")
-  map("<Esc>", close_and_return, "Close Record Inspector")
+  map("<Esc>", function()
+    if not M.go_back() then close_and_return() end
+  end, "Back to previous record or Results")
 
   state.buf = buf
   layout.set_buf("drawer", buf)
@@ -555,6 +576,8 @@ function M.set_visible(visible)
   layout.set_drawer_visible(visible)
   if visible then
     M.render()
+  else
+    state.fk_request = nil
   end
 end
 
@@ -651,21 +674,30 @@ function M.render()
             kind = (cell and cell.kind) or col.kind,
             fk = fk,
           }
-          local glyph = icons.for_kind(col.kind)
           local badges = {}
           if is_pk then badges[#badges + 1] = "PK" end
           if fk then
             local ref = fk.ref_table .. (fk.ref_column ~= "" and ("." .. fk.ref_column) or "")
             badges[#badges + 1] = "FK " .. icons.get("arrow_right") .. " " .. ref .. " [gf]"
           end
-          local badge_str = #badges > 0 and ("  [" .. table.concat(badges, " · ") .. "]") or ""
-          local hdr = string.format(" %s %s (%s)%s", glyph, cname, col.data_type or "?", badge_str)
-          push(hdr, fk and "QaeroTreeForeignKey" or (is_pk and "QaeroTreePrimaryKey" or "QaeroGridHeader"), item)
+          local title = "  " .. ui_comp.sanitize_line(cname)
+          local data_type = col.data_type and col.data_type ~= "" and ("  " .. ui_comp.sanitize_line(col.data_type)) or ""
+          local badge_str = #badges > 0 and ("  [" .. ui_comp.sanitize_line(table.concat(badges, " · ")) .. "]") or ""
+          local line = #lines
+          push(title .. data_type .. badge_str, nil, item)
+          hls[#hls + 1] = { line = line, col_start = 0, col_end = #title, hl = "QaeroTitle" }
+          if data_type ~= "" then
+            hls[#hls + 1] = { line = line, col_start = #title, col_end = #title + #data_type, hl = "QaeroHint" }
+          end
+          if badge_str ~= "" then
+            hls[#hls + 1] = { line = line, col_start = #title + #data_type, col_end = -1,
+              hl = is_pk and "QaeroTreePrimaryKey" or "QaeroTreeForeignKey" }
+          end
 
           if is_null then
             push("   NULL", "QaeroValueNull", item)
           elseif is_empty then
-            push('   "" (empty string)', "QaeroValueEmptyString", item)
+            push('   ""', "QaeroValueEmptyString", item)
           elseif cell and cell.kind == "json" and #raw_text > 0 then
             for _, jl in ipairs(pretty_json_string(raw_text)) do
               push("   " .. jl, "QaeroValueJSON", item)
@@ -713,6 +745,7 @@ function M.update(columns, row, row_idx, opts)
   state.row = row
   state.row_idx = row_idx
   state.total_rows = opts.total_rows or state.total_rows or 0
+  state.fk_request = nil
   if not opts.keep_fk_stack then
     state.fk_stack = {}
   end

@@ -142,6 +142,43 @@ test("execute async query, verify rendered table and exact value preservation", 
   assert_eq(rs.rows[1][4].text, "", "empty string preserved")
 end)
 
+test("PostgreSQL completion walks database, schema, and table names", function()
+  local buf = editor.open_scratch({ profile = "dev", title = "Completion" })
+  local schema = "qaero_completion_" .. tostring(vim.uv.hrtime() % 1000000000)
+  local function execute(sql)
+    local done, query_error
+    editor.execute_sql(sql, {
+      buf = buf, skip_confirm = true, split_statements = true,
+      cb = function(err)
+        query_error = err
+        done = true
+      end,
+    })
+    wait_for(function() return done end, 5000, "completion fixture SQL finished")
+    assert_eq(query_error, nil, "completion fixture SQL succeeded")
+  end
+  execute('CREATE SCHEMA ' .. schema .. '; CREATE TABLE ' .. schema .. '."Daily Orders" (id int);')
+  local ok, err = pcall(function()
+    local function complete(line)
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, { line })
+      local items
+      require("qaero.integrations.cmp").complete(buf, 0, line, #line, function(result) items = result end)
+      wait_for(function() return items ~= nil end, 5000, "PostgreSQL completion arrived")
+      local suggestions = {}
+      for _, item in ipairs(items) do
+        suggestions[item.label] = item.textEdit.newText
+      end
+      return suggestions
+    end
+    local database = connections.get_active("dev").summary.database
+    local prefix = 'SELECT * FROM "' .. database:gsub('"', '""') .. '".'
+    assert_true(complete(prefix)[schema], "the connected database offers its schemas")
+    assert_eq(complete(prefix .. schema .. ".")["Daily Orders"], '"Daily Orders"', "the selected schema offers quoted tables")
+  end)
+  execute('DROP TABLE ' .. schema .. '."Daily Orders"; DROP SCHEMA ' .. schema .. ';')
+  assert_true(ok, err)
+end)
+
 -- 4. Cancel a long-running PostgreSQL query cleanly
 test("cancel running pg_sleep query via qaero.cancel()", function()
   local buf = editor.open_scratch({ profile = "dev", title = "e2e-cancel" })

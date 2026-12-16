@@ -14,6 +14,7 @@ import (
 
 	"qaero.nvim/engine/internal/auth"
 	"qaero.nvim/engine/internal/drivers"
+	"qaero.nvim/engine/internal/drivers/databricks"
 	"qaero.nvim/engine/internal/drivers/postgres"
 	"qaero.nvim/engine/internal/drivers/sqlite"
 	"qaero.nvim/engine/internal/history"
@@ -28,7 +29,7 @@ import (
 
 // Build metadata injected via -ldflags.
 var (
-	Version   = "0.3.0"
+	Version   = "0.4.0"
 	Commit    = "unknown"
 	BuildDate = "unknown"
 )
@@ -41,20 +42,22 @@ type Options struct {
 
 // App coordinates the RPC server, database sessions, queries, metadata cache, history, profiles, and exports.
 type App struct {
-	server   *rpc.Server
-	redactor *security.Redactor
-	keychain auth.KeychainStore
-	registry *drivers.Registry
-	cache    *metadata.Cache
-	queries  *query.Manager
-	exports  *transfer.Manager
+	server     *rpc.Server
+	redactor   *security.Redactor
+	keychain   auth.KeychainStore
+	registry   *drivers.Registry
+	databricks *databricks.Driver
+	cache      *metadata.Cache
+	queries    *query.Manager
+	exports    *transfer.Manager
 
-	mu       sync.RWMutex
-	sessions map[string]drivers.Session
-	history  *history.Store
-	store    *profiles.Store
-	connSeq  atomic.Uint64
-	inited   bool
+	mu        sync.RWMutex
+	sessions  map[string]drivers.Session
+	history   *history.Store
+	store     *profiles.Store
+	connSeq   atomic.Uint64
+	inited    bool
+	profileMu sync.Mutex
 }
 
 // New constructs an App wired to in/out/errOut streams using system defaults.
@@ -79,15 +82,18 @@ func NewWithOptions(in io.Reader, out io.Writer, errOut io.Writer, opts Options)
 	reg := drivers.NewRegistry()
 	reg.Register(postgres.NewDriver(), "postgresql", "pg")
 	reg.Register(sqlite.NewDriver(), "sqlite3")
+	dbx := databricks.NewDriver()
+	reg.Register(dbx)
 
 	a := &App{
-		server:   srv,
-		redactor: redactor,
-		keychain: kc,
-		registry: reg,
-		cache:    metadata.NewCache(60*time.Second, 256),
-		sessions: make(map[string]drivers.Session),
-		store:    store,
+		server:     srv,
+		redactor:   redactor,
+		keychain:   kc,
+		registry:   reg,
+		databricks: dbx,
+		cache:      metadata.NewCache(60*time.Second, 256),
+		sessions:   make(map[string]drivers.Session),
+		store:      store,
 	}
 
 	a.queries = query.NewManager(16, nil, func(ev query.StateEvent) {
@@ -139,6 +145,7 @@ func (a *App) registerMethods() {
 	a.server.Register("connection.open", a.handleConnectionOpen)
 	a.server.Register("connection.close", a.handleConnectionClose)
 	a.server.Register("connection.test", a.handleConnectionTest)
+	a.server.Register("connection.forget_signin", a.handleForgetSignIn)
 	a.server.Register("connection.list", a.handleConnectionList)
 
 	a.server.Register("profile.list", a.handleProfileList)
@@ -235,7 +242,7 @@ func (a *App) handleInitialize(_ context.Context, raw json.RawMessage) (any, err
 		"commit":             Commit,
 		"build_date":         BuildDate,
 		"protocol_version":   rpc.ProtocolVersion,
-		"drivers":            []string{"postgres", "sqlite"},
+		"drivers":            []string{"postgres", "sqlite", "databricks"},
 		"history_enabled":    histEnabled,
 		"history_path":       histPath,
 		"keychain_available": a.keychain != nil && a.keychain.Available(),
@@ -296,8 +303,9 @@ func (a *App) handleConnectionOpen(ctx context.Context, raw json.RawMessage) (an
 	}
 
 	sess, err := drv.Open(ctx, connID, p.Profile, drivers.OpenOptions{
-		Redactor: a.redactor,
-		Keychain: a.keychain,
+		Redactor:  a.redactor,
+		Keychain:  a.keychain,
+		OnWarning: a.connectionWarning,
 		OnNotice: func(ev drivers.NoticeEvent) {
 			_ = a.server.Notify("query.notice", ev)
 		},
@@ -333,20 +341,24 @@ func (a *App) handleConnectionClose(_ context.Context, raw json.RawMessage) (any
 	if err := rpc.DecodeParams(raw, &p); err != nil {
 		return nil, err
 	}
+	return map[string]any{"closed": a.closeConnection(p.ConnectionID), "connection_id": p.ConnectionID}, nil
+}
+
+func (a *App) closeConnection(id string) bool {
 	a.mu.Lock()
-	sess, ok := a.sessions[p.ConnectionID]
+	sess, ok := a.sessions[id]
 	if ok {
-		delete(a.sessions, p.ConnectionID)
+		delete(a.sessions, id)
 	}
 	a.mu.Unlock()
 
 	if !ok {
-		return map[string]any{"closed": false}, nil
+		return false
 	}
-	a.queries.CloseByConnection(p.ConnectionID)
-	a.cache.Invalidate(p.ConnectionID)
+	a.queries.CloseByConnection(id)
+	a.cache.Invalidate(id)
 	_ = sess.Close()
-	return map[string]any{"closed": true, "connection_id": p.ConnectionID}, nil
+	return true
 }
 
 func (a *App) handleConnectionTest(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -367,8 +379,9 @@ func (a *App) handleConnectionTest(ctx context.Context, raw json.RawMessage) (an
 	}
 	start := time.Now()
 	sess, err := drv.Open(ctx, "test-conn", p.Profile, drivers.OpenOptions{
-		Redactor: a.redactor,
-		Keychain: a.keychain,
+		Redactor:  a.redactor,
+		Keychain:  a.keychain,
+		OnWarning: a.connectionWarning,
 	})
 	if err != nil {
 		return nil, mapDriverError(err)
@@ -527,7 +540,8 @@ func (a *App) handleQueryExplain(ctx context.Context, raw json.RawMessage) (any,
 
 type metadataListParams struct {
 	ConnectionID  string `json:"connection_id"`
-	Kind          string `json:"kind"` // databases, schemas, tables, views, materialized_views, functions, sequences, types, columns, indexes, constraints
+	Kind          string `json:"kind"` // catalogs, databases, schemas, tables, views, materialized_views, functions, sequences, types, columns, indexes, constraints
+	Catalog       string `json:"catalog,omitempty"`
 	Schema        string `json:"schema,omitempty"`
 	Parent        string `json:"parent,omitempty"`
 	IncludeSystem bool   `json:"include_system,omitempty"`
@@ -544,7 +558,7 @@ func (a *App) handleMetadataList(ctx context.Context, raw json.RawMessage) (any,
 		return nil, err
 	}
 
-	cacheKey := fmt.Sprintf("list:%s:%s:%s:%v", p.Kind, p.Schema, p.Parent, p.IncludeSystem)
+	cacheKey := fmt.Sprintf("list:%q:%q:%q:%q:%v", p.Kind, p.Catalog, p.Schema, p.Parent, p.IncludeSystem)
 	if !p.ForceRefresh {
 		if cached, ok := a.cache.Get(p.ConnectionID, cacheKey); ok {
 			return map[string]any{"objects": cached, "cached": true}, nil
@@ -553,7 +567,14 @@ func (a *App) handleMetadataList(ctx context.Context, raw json.RawMessage) (any,
 
 	mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	objs, err := sess.ListObjects(mctx, p.Kind, p.Schema, p.Parent, p.IncludeSystem)
+	var objs []drivers.ObjectNode
+	if p.Catalog == "" {
+		objs, err = sess.ListObjects(mctx, p.Kind, p.Schema, p.Parent, p.IncludeSystem)
+	} else if browser, ok := sess.(drivers.CatalogMetadata); ok {
+		objs, err = browser.ListObjectsInCatalog(mctx, p.Catalog, p.Kind, p.Schema, p.Parent, p.IncludeSystem)
+	} else {
+		return nil, rpc.NewError(rpc.CodeUnsupported, "the connection does not support catalog-scoped metadata")
+	}
 	if err != nil {
 		return nil, mapDriverError(err)
 	}
@@ -564,6 +585,7 @@ func (a *App) handleMetadataList(ctx context.Context, raw json.RawMessage) (any,
 type metadataDescribeParams struct {
 	ConnectionID string `json:"connection_id"`
 	Kind         string `json:"kind,omitempty"`
+	Catalog      string `json:"catalog,omitempty"`
 	Schema       string `json:"schema,omitempty"`
 	Name         string `json:"name"`
 	ForceRefresh bool   `json:"force_refresh,omitempty"`
@@ -582,7 +604,7 @@ func (a *App) handleMetadataDescribe(ctx context.Context, raw json.RawMessage) (
 		return nil, rpc.NewError(rpc.CodeInvalidParams, "name is required")
 	}
 
-	cacheKey := fmt.Sprintf("desc:%s:%s:%s", p.Kind, p.Schema, p.Name)
+	cacheKey := fmt.Sprintf("desc:%q:%q:%q:%q", p.Kind, p.Catalog, p.Schema, p.Name)
 	if !p.ForceRefresh {
 		if cached, ok := a.cache.Get(p.ConnectionID, cacheKey); ok {
 			return map[string]any{"details": cached, "cached": true}, nil
@@ -591,7 +613,14 @@ func (a *App) handleMetadataDescribe(ctx context.Context, raw json.RawMessage) (
 
 	mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	det, err := sess.DescribeObject(mctx, p.Kind, p.Schema, p.Name)
+	var det *drivers.ObjectDetails
+	if p.Catalog == "" {
+		det, err = sess.DescribeObject(mctx, p.Kind, p.Schema, p.Name)
+	} else if browser, ok := sess.(drivers.CatalogInspection); ok {
+		det, err = browser.DescribeObjectInCatalog(mctx, p.Catalog, p.Kind, p.Schema, p.Name)
+	} else {
+		return nil, rpc.NewError(rpc.CodeUnsupported, "the connection does not support catalog-scoped metadata")
+	}
 	if err != nil {
 		return nil, mapDriverError(err)
 	}
@@ -636,6 +665,7 @@ func (a *App) handleMetadataFindTables(ctx context.Context, raw json.RawMessage)
 type generateSQLParams struct {
 	ConnectionID string `json:"connection_id"`
 	Kind         string `json:"kind,omitempty"`
+	Catalog      string `json:"catalog,omitempty"`
 	Schema       string `json:"schema,omitempty"`
 	Name         string `json:"name"`
 	Action       string `json:"action"` // browse, select, insert, update, delete, create, drop
@@ -653,7 +683,14 @@ func (a *App) handleMetadataGenerateSQL(ctx context.Context, raw json.RawMessage
 	}
 	mctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	sqlText, err := sess.GenerateSQL(mctx, p.Kind, p.Schema, p.Name, p.Action, p.Limit)
+	var sqlText string
+	if p.Catalog == "" {
+		sqlText, err = sess.GenerateSQL(mctx, p.Kind, p.Schema, p.Name, p.Action, p.Limit)
+	} else if browser, ok := sess.(drivers.CatalogInspection); ok {
+		sqlText, err = browser.GenerateSQLInCatalog(mctx, p.Catalog, p.Kind, p.Schema, p.Name, p.Action, p.Limit)
+	} else {
+		return nil, rpc.NewError(rpc.CodeUnsupported, "the connection does not support catalog-scoped metadata")
+	}
 	if err != nil {
 		return nil, mapDriverError(err)
 	}

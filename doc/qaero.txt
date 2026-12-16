@@ -1,4 +1,4 @@
-*qaero.txt*  Neovim-native PostgreSQL & SQLite database IDE
+*qaero.txt*  Neovim-native PostgreSQL, SQLite & Databricks SQL IDE
 
 ==============================================================================
 CONTENTS                                                      *qaero-contents*
@@ -17,8 +17,8 @@ CONTENTS                                                      *qaero-contents*
 ==============================================================================
 1. INTRODUCTION                                                  *qaero-intro*
 
-qaero.nvim is a keyboard-first, Neovim-native PostgreSQL and SQLite database
-IDE for Neovim 0.11+. It pairs a modular Lua workspace with a persistent
+qaero.nvim is a keyboard-first, Neovim-native database IDE for Neovim 0.11+
+with PostgreSQL, SQLite, and Databricks SQL support. It pairs a modular Lua workspace with a persistent
 pure-Go subprocess engine (`qaero-engine`) speaking JSON-RPC 2.0 over stdio.
 
 Commands register lazily at startup without spawning the engine or touching
@@ -63,6 +63,7 @@ Call `require("qaero").setup(opts)` with your connection profiles and options:
       icons = "nerd",              -- true | false | "nerd" | "ascii"
       breadcrumbs = true,
       contextual_help = true,
+      editor_question_palette = false, -- use ? for Qaero Commands in SQL tabs
       statusbar = true,
       dashboard = true,            -- Connection Dashboard on cold start
       picker = "auto",             -- auto | native | snacks | telescope | fzf
@@ -124,15 +125,25 @@ Registry (`:QaeroActions`) and buffer-local keymaps.
                         Connection Dashboard on cold start when enabled).
 
                                                                *:QaeroActions*
-:QaeroActions           Open the searchable Contextual Action Palette for the
+:QaeroActions           Open Qaero Commands for the
                         active pane, preserving originating buffer, cursor,
                         profile, and explorer node context.
 
                                                                *:QaeroConnect*
 :QaeroConnect [target]  Connect a saved profile or quick-connect a
-                        `postgres://`, `sqlite://`, `./database.db`, or
-                        `:memory:` target. Opens the Connections Manager when
-                        omitted.
+                        `postgres://`, `sqlite://`, `./database.db`,
+                        `:memory:`, or Databricks warehouse JDBC target.
+                        Opens the Connections Manager when omitted.
+
+                        For Databricks, open New connection and press `u` to
+                        import the warehouse JDBC URL. Press `t` to sign in
+                        with your browser and test, then `s` to save and
+                        connect.
+
+                        Enable Remember sign-in to reuse authentication
+                        across Neovim restarts through the OS credential
+                        store. Forget Databricks sign-in in |:QaeroActions|
+                        disconnects and clears credentials for the profile.
 
                                                                  *:QaeroQuery*
 :[range]QaeroQuery [all]
@@ -178,14 +189,14 @@ Studio Navigation & SQL Tabs:
   `<leader>d<` / `>`  Move SQL tab left / right
   `<leader>dR` / `dS` Rename / Star active SQL tab
   `<leader>dL` / `dW` Cycle row limit / Close tab (prompts if modified)
-  `<leader>d:`        Open Contextual Action Palette (keeps `?` native)
+  `<leader>d:`        Open Qaero Commands (keeps `?` native by default)
 
 Connections Manager (`qaero-connections`):
   `<CR>`              Connect / bind selected profile
   `a` / `e` / `t`     Add / Edit / Test selected profile
   `x` / `D`           Disconnect / Delete selected profile
   `u` / `T`           Quick-connect URL / Explicitly trust `.qaero.json`
-  `m` / `A` / `?`     Profile menu / Contextual Action Palette / Help
+  `m` / `A` / `?`     Profile menu / Qaero Commands / Qaero Commands
 
 Database Explorer (`qaero-explorer`):
   `1` / `2` / `3`     Switch `Catalog` / `History` / `Saved` (also `H` / `L`)
@@ -196,14 +207,15 @@ Database Explorer (`qaero-explorer`):
   `g` / `y` / `Y`     Generate SQL / Copy qualified identifier / Copy SELECT
   `a` / `e` / `d`     Add / Edit / Delete connection or draft DROP SQL
   `t` / `c` / `x`     Test / Connect / Disconnect profile
-  `R` / `A` / `m` / `?` Refresh / Action Palette / Context menu / Dynamic Help
+  `R` / `A` / `m` / `?` Refresh / Commands / Context menu / Commands
 
 Result Grid (`qaero-results`):
   `1`..`4`            Switch `Data`, `Explain`, `Messages`, `Runs`
   `<Tab>` / `<S-Tab>` Next / previous logical column (also `L` / `H`, `0`, `$`)
   `gc`                Jump directly to column via Picker
   `<Space>` / `x`     Start/freeze rectangular range / toggle cell selection
-  `V` / `C` / `<Esc>` Row selection / Column selection / Clear selection
+  `V` / `C`           Row selection / Column selection
+  `<Esc>`             Clear selection, return from a pin, or focus the editor
   `<CR>` / `v`        Open Multi-Mode Record Inspector / jump to error / run
   `y`                 Open exact-value Copy Menu (cell/row/col/range/CSV/JSON/MD)
   `yy` / `yr` / `yc`  Quick-copy exact cell / row TSV / column
@@ -211,14 +223,15 @@ Result Grid (`qaero-results`):
   `c` / `+` / `-` / `=` / `<` / `>` Column manager & quick resize/reorder
   `S` / `n` / `]`/`[` Column quick stats / Next batch / Multi-statement sets
   `p` / `P`           Pin result snapshot / Manage or compare pinned snapshots
-  `t` / `e` / `a` / `?` Toggle types / Export / Action Palette / Dynamic Help
+  `t` / `e` / `a` / `?` Toggle types / Export / Commands / Commands
 
 Record Inspector (`qaero-drawer`):
   `1` / `2` / `3`     Switch `Record` / `JSON` (lossless) / `SQL` (PK-safe)
   `h` / `l` (`[`/`]`) Previous / next record (synced with grid)
   `y` / `Y`           Copy exact field value / Copy full record as JSON
   `/` / `<BS>`        Search fields / Clear field search
-  `gf` / `<CR>`       Follow real foreign key relationship (`<C-o>` back)
+  `gf` / `<CR>`       Follow a foreign key relationship
+  `<Esc>`             Back to the previous record, then back to Results
   `a` / `m` / `?` / `q` Actions / Help / Close & restore grid cell focus
 
 ==============================================================================

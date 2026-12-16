@@ -91,7 +91,7 @@ Large result sets (1,000–10,000+ rows) avoid eager per-cell extmark creation:
 
 - **5 Layouts**: `studio`, `editor`, `data`, `side_by_side`, `compare`.
 - **2 Presentations**:
-  - `floating`: Centered or maximized floating windows (`zindex=50`) with optional backdrop (`zindex=40`), persistent 1-line Workspace Header and 1-line Workspace StatusBar (`zindex=51`), and dynamic focused-border highlighting (`QaeroBorderFocused` vs. `QaeroBorder`) updated on `WinEnter`.
+  - `floating`: Centered or maximized panes with an optional backdrop, a connection header, and a status bar for execution telemetry. The centered Studio draws a single outer frame when the terminal has room. Catalog, editor, and results share a surface with quiet dividers.
   - `docked`: Dedicated Neovim tabpage with native splits (`vsplit`/`split`) and winbars, preserving the user's coding tabpage untouched.
 - **Responsive Degradation**:
   - Verified at `80×24`, `100×30`, `120×40`, `160×50`, and `200×60`.
@@ -113,11 +113,14 @@ Qaero separates user interaction into three coordinated layers backed by a singl
 - Every action declares `id`, `title`, `description`, `category`, `panes`, effective shortcut metadata (`pane_keymaps` / `keymap_opt` / `cmd_hint`), `available(ctx)`, and `execute(ctx)`.
 - **Originating Execution Context**: `actions.open_palette()` snapshots the originating window, buffer, cursor, Studio tab ID, connection profile, and Explorer node before opening the picker, ensuring invoked actions never target the picker buffer or another SQL tab.
 - **Strict Availability**: `actions.execute(id, ctx)` validates availability first (e.g. restricting `workspace.open_file` to file-backed SQL buffers, `tab.*` actions to open Studio sessions, and `results.open` to active Studio/results states) and returns a clear reason rather than silently substituting another action.
-- **Live Effective Shortcuts & Dynamic Contextual Help (`?`)**: Built directly from registered actions for the focused pane via [`lua/qaero/ui/menu.lua`](../lua/qaero/ui/menu.lua)'s `show_help()` renderer, reflecting user-customized, disabled (`false`), and buffer-local keymaps instead of hardcoded defaults. The legacy standalone main command menu (`open_main_menu`) has been retired in favor of the Action Palette.
+- **Qaero Commands** shows live effective shortcuts, category filters, selected command descriptions, and availability. The `?` key opens the same native picker in Qaero panels. Studio SQL tabs keep Vim's backward search by default and can opt into commands with `ui.editor_question_palette`.
+- **Optional pickers** still serve profile search, history search, and other list selections. The command palette uses the native picker to provide the same controls regardless of installed integrations.
 
 ---
 
 ## 6. Semantic Highlight Groups
+
+Keep SQL, names, and values readable with the theme's primary foreground. Use secondary contrast for types, timings, and metadata. Focus belongs on the active tab, selected row, or selected cell. State colors belong on status symbols and badges so history entries and connection names stay legible. Keep frequent operations on pane shortcuts and expose the full command set through the same searchable palette.
 
 [`lua/qaero/ui/theme.lua`](../lua/qaero/ui/theme.lua) defines all `Qaero*` highlight groups using `{ default = true }` links to native Neovim highlight groups and registers a `ColorScheme` autocmd:
 
@@ -141,6 +144,6 @@ Light-theme contrast checks ensure `QaeroBorderFocused` stays readable even on b
 
 ## 8. Extension Points
 
-- **Custom Actions**: Call `require("qaero").actions.register({ id = "...", title = "...", category = "Custom", panes = { "editor" }, execute = function(ctx) ... end })` to add project-specific actions directly into the Command Palette and Help.
+- **Custom Actions**: Call `require("qaero").actions.register({ id = "...", title = "...", category = "Custom", panes = { "editor" }, execute = function(ctx) ... end })` to add project-specific actions directly into Qaero Commands.
 - **Highlight Overrides**: Define any `Qaero*` highlight group before or after `setup()` — `default = true` ensures user overrides are preserved across `ColorScheme` events.
 - **Optional Integrations**: Configure `ui.picker = "auto" | "native" | "snacks" | "telescope" | "fzf"`, register `qaero.integrations.cmp` or `qaero.integrations.blink`, or enable `which-key` without introducing any mandatory dependencies.
